@@ -8,12 +8,14 @@
  */
 import { describe, expect, it } from '@effect/vitest'
 import {
+  BlocksPerSecond,
   FULL_BLOCK_SHAPE,
+  blockEnvironmentFromKernel,
   PLAYER_HALF_HEIGHT,
   PLAYER_HALF_WIDTH,
   DEFAULT_MOVEMENT_CONFIG,
 } from '@nerima-games/mc-physics'
-import { Effect, Layer, Ref, Result } from 'effect'
+import { Effect, Layer, Option, Ref, Result } from 'effect'
 import {
   DeltaTimeSecs,
   EpochMillis,
@@ -29,6 +31,7 @@ import { TimeServiceLayer } from '../src/application/time-service'
 import { VANILLA_WALK_SPEED } from '../src/stages/player-movement'
 import {
   makeControllableSimStagesWithPhysics,
+  type LandingImpact,
   type MovementIntent,
   type SimPhysicsConfig,
 } from '../src/stages/registration'
@@ -49,6 +52,7 @@ const WALK_SPEED = 4
 const JUMP_SPEED = 7
 const PLAIN_BLOCK = 1
 const LADDER = 18
+const WATER = 6
 const COBWEB = 19
 const SOUL_SAND = 47
 const ICE = 48
@@ -288,6 +292,153 @@ describe('cobwebs', () => {
         const settled = -(9.82 * 0.05 * 0.05) / (1 - 0.05)
 
         expect(samples.at(-1)?.vy ?? 0).toBeCloseTo(settled, 4)
+      }),
+    ),
+  )
+})
+
+type FallSample = {
+  readonly y: number
+  readonly vy: number
+  readonly distance: number
+  readonly impact: LandingImpact | undefined
+}
+
+/** Runs idle ticks from a start pose and records the fall distance and landing signal after each. */
+const fall = (
+  config: SimPhysicsConfig,
+  ticks: number,
+  options: { readonly start: readonly [number, number, number]; readonly vy?: number },
+) =>
+  Effect.gen(function* () {
+    const player = yield* PlayerService
+    const { state, stages } = yield* makeControllableSimStagesWithPhysics(config)
+    const [x, y, z] = options.start
+    yield* player.moveTo(kernelPosition(PositionAxis(x), PositionAxis(y), PositionAxis(z)))
+    if (options.vy !== undefined) {
+      yield* Ref.update(state.velocity, (velocity) => ({ ...velocity, y: BlocksPerSecond(options.vy ?? 0) }))
+    }
+    const samples: Array<FallSample> = []
+    for (let tick = 0; tick < ticks; tick += 1) {
+      yield* stages[0]?.run(TICK) ?? Effect.void
+      const velocity = yield* Ref.get(state.velocity)
+      const impact = yield* Ref.get(state.landingImpact)
+      samples.push({
+        y: (yield* player.pose).feetPosition.y,
+        vy: velocity.y,
+        distance: yield* Ref.get(state.accumulatedFallDistance),
+        impact: Option.getOrUndefined(impact),
+      })
+    }
+    return samples
+  })
+
+describe('fall distance', () => {
+  const floor = (by: number): boolean => by === -1
+  const column = (id: number, from: number, to: number) =>
+    makeConfig(
+      (_bx, by) => floor(by),
+      (_bx, by) => (by >= from && by < to ? id : floor(by) ? PLAIN_BLOCK : 0),
+    )
+
+  it.effect('counts a fall that touches neither water nor a ladder and reports the landing', () =>
+    run(
+      Effect.gen(function* () {
+        const samples = yield* fall(floorOf(PLAIN_BLOCK), 80, { start: [0.5, 6, 0.5] })
+        const landing = samples.find(({ impact }) => impact !== undefined)
+
+        expect(landing?.impact?.fallDistance ?? 0).toBeGreaterThan(5.9)
+        expect(landing?.impact?.fallDistance ?? 99).toBeLessThan(6.1)
+      }),
+    ),
+  )
+
+  it.effect('restarts from zero in the tick a body enters water, and a landing in the water deals nothing', () =>
+    run(
+      Effect.gen(function* () {
+        // A pool four blocks deep: its top is y = 4, and the body overlaps it once its feet are below 4.
+        const samples = yield* fall(column(WATER, 0, 4), 120, { start: [0.5, 12, 0.5] })
+        const entered = samples.findIndex(({ y }) => y < 4)
+
+        expect(entered).toBeGreaterThan(0)
+        expect(Math.max(...samples.slice(0, entered).map(({ distance }) => distance))).toBeGreaterThan(7)
+        expect(samples.slice(entered).every(({ distance }) => distance === 0)).toBe(true)
+        expect(samples.every(({ impact }) => impact === undefined)).toBe(true)
+        expect(samples.at(-1)?.y).toBeCloseTo(0)
+      }),
+    ),
+  )
+
+  it.effect('counts a fall again after leaving water, and clears it on re-entry', () =>
+    run(
+      Effect.gen(function* () {
+        // One block of water over the floor; the body starts inside it moving up fast, leaves it,
+        // peaks, and falls back in.
+        const samples = yield* fall(column(WATER, 0, 1), 60, { start: [0.5, 0.5, 0.5], vy: 8 })
+        const inWater = (sample: FallSample): boolean => sample.y < 1
+        const airDescent = samples.filter((sample) => !inWater(sample) && sample.vy < 0)
+
+        expect(samples.filter(inWater).every(({ distance }) => distance === 0)).toBe(true)
+        expect(airDescent.length).toBeGreaterThan(3)
+        expect(Math.max(...airDescent.map(({ distance }) => distance))).toBeGreaterThan(1)
+        expect(samples.every(({ impact }) => impact === undefined)).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect('restarts from zero in the tick a body grabs a ladder, and a landing on it deals nothing', () =>
+    run(
+      Effect.gen(function* () {
+        // A ladder column from y = 0 to 5 over the floor; the body overlaps it once its feet are below 5.
+        const samples = yield* fall(column(LADDER, 0, 5), 120, { start: [0.5, 12, 0.5] })
+        const grabbed = samples.findIndex(({ y }) => y < 5)
+
+        expect(grabbed).toBeGreaterThan(0)
+        expect(Math.max(...samples.slice(0, grabbed).map(({ distance }) => distance))).toBeGreaterThan(6)
+        expect(samples.slice(grabbed).every(({ distance }) => distance === 0)).toBe(true)
+        expect(samples.every(({ impact }) => impact === undefined)).toBe(true)
+        expect(samples.at(-1)?.y).toBeCloseTo(0)
+      }),
+    ),
+  )
+
+  it.effect('treats a block with the climbable capability as a ladder even without blockIdAt', () =>
+    run(
+      Effect.gen(function* () {
+        // The environment answers from the kernel registry (a real ladder sample) but offers no
+        // `blockIdAt`, so only the capability can say the body is on a ladder.
+        const kernel = blockEnvironmentFromKernel((_bx, by) => (by >= 0 && by < 5 ? LADDER : floor(by) ? PLAIN_BLOCK : 0))
+        const config: SimPhysicsConfig = {
+          resolve: {
+            halfWidth: PLAYER_HALF_WIDTH,
+            halfHeight: PLAYER_HALF_HEIGHT,
+            environment: { blockAt: kernel.blockAt },
+            blockPropertiesAt: () => Result.succeed(null),
+            blockShapeAt: (_bx, by) => (floor(by) ? FULL_BLOCK_SHAPE : null),
+          },
+          walkSpeed: WALK_SPEED,
+          jumpSpeed: JUMP_SPEED,
+        }
+        const samples = yield* fall(config, 120, { start: [0.5, 12, 0.5] })
+        const grabbed = samples.findIndex(({ y }) => y < 5)
+
+        expect(grabbed).toBeGreaterThan(0)
+        expect(samples.slice(grabbed).every(({ distance }) => distance === 0)).toBe(true)
+        expect(samples.every(({ impact }) => impact === undefined)).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect('counts only the drop after leaving a ladder, not the slide down it', () =>
+    run(
+      Effect.gen(function* () {
+        // A ladder from y = 10 to 12 floating above the floor. The body (1.8 tall) stops overlapping
+        // it once its feet reach 10 - 1.8 = 8.2, and then falls the remaining 8.2 blocks.
+        const samples = yield* fall(column(LADDER, 10, 12), 200, { start: [0.5, 11, 0.5] })
+        const landing = samples.find(({ impact }) => impact !== undefined)
+
+        expect(landing?.impact?.fallDistance ?? 0).toBeGreaterThan(7.9)
+        expect(landing?.impact?.fallDistance ?? 99).toBeLessThan(8.4)
       }),
     ),
   )

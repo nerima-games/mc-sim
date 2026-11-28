@@ -123,7 +123,7 @@ import {
   type Position,
   type StageRegistration,
 } from '@nerima-games/mc-kernel'
-import { movementConfigFor, movementContextAt } from './player-movement.js'
+import { clearsFallDistance, movementConfigFor, movementContextAt } from './player-movement.js'
 import { SIM_STAGE_IDS } from './stage-ids.js'
 
 export type MovementIntent = {
@@ -449,16 +449,22 @@ export const simStages = (
           Effect.fromResult(advanceFallTracking(fallTrackingBefore, body, integrated, resolvedBody)),
         )
 
-        if (fallTracking.landingImpact !== null) {
-          yield* Ref.set(state.landingImpact, Option.some(fallTracking.landingImpact))
-        }
-        yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
-
-        // Friction reads the context at the resolved position, so a body that
-        // just stepped onto ice or off a ladder is slowed by where it ended up.
+        // The context at the resolved position serves two readers: fall tracking, which
+        // forgets the fall while the body is in water or on a ladder, and friction, which
+        // slows a body that just stepped onto ice or off a ladder by where it ended up.
         const contextAfter = yield* Effect.orDie(
           Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
         )
+        const fallDoesNotCount = yield* Effect.orDie(Effect.fromResult(clearsFallDistance(contextAfter)))
+        if (fallDoesNotCount) {
+          // `landingImpact` was already cleared at the start of the tick.
+          yield* Ref.set(state.accumulatedFallDistance, 0)
+        } else {
+          if (fallTracking.landingImpact !== null) {
+            yield* Ref.set(state.landingImpact, Option.some(fallTracking.landingImpact))
+          }
+          yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
+        }
         const settled = yield* Effect.orDie(
           Effect.fromResult(
             applyMovementFriction(resolvedBody.body, movementInput, contextAfter, movementConfig),
