@@ -156,12 +156,12 @@ export type SimPhysicsConfig = {
 
 export type SimPhysicsConfigError = Readonly<{
   readonly _tag: 'SimPhysicsConfigError'
-  readonly field: 'config' | 'resolve' | 'walkSpeed' | 'jumpSpeed'
+  readonly field: 'config' | 'resolve' | 'walkSpeed' | 'jumpSpeed' | 'state'
 }>
 
 export const SimPhysicsConfigErrorSchema: Schema.Schema<SimPhysicsConfigError> = Schema.Struct({
   _tag: Schema.Literal('SimPhysicsConfigError'),
-  field: Schema.Literals(['config', 'resolve', 'walkSpeed', 'jumpSpeed']),
+  field: Schema.Literals(['config', 'resolve', 'walkSpeed', 'jumpSpeed', 'state']),
 })
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -344,6 +344,57 @@ export const resetLandingImpact = (state: SimFrameState): Effect.Effect<void> =>
     ],
     { discard: true },
   )
+
+const isBoolean = (value: unknown): value is boolean => typeof value === 'boolean'
+
+const isFiniteRecord = (value: unknown, keys: ReadonlyArray<string>): boolean =>
+  isRecord(value) && keys.every((key) => isFiniteNumber(value[key]))
+
+/** `Option.none`, or `Option.some` of a value `valid` accepts. */
+const isOptionOf = (value: unknown, valid: (inner: unknown) => boolean): boolean =>
+  Option.isOption(value) && (Option.isNone(value) || valid(value.value))
+
+/** An Effect `Ref` carries this type id; there is no public predicate in the installed version. */
+const isRef = (value: unknown): value is Ref.Ref<unknown> => isRecord(value) && '~effect/Ref' in value
+
+/**
+ * What each field of an externally supplied `SimFrameState` must hold. Typed over the keys of
+ * `SimFrameState`, so a new field cannot be added without saying how it is checked.
+ */
+const frameStateChecks: Readonly<Record<keyof SimFrameState, (value: unknown) => boolean>> = {
+  resolvedFeetPosition: (value) => isOptionOf(value, (feet) => isFiniteRecord(feet, ['x', 'y', 'z'])),
+  movementIntent: (value) => isFiniteRecord(value, ['forward', 'strafe']),
+  jumpIntent: isBoolean,
+  sneakIntent: isBoolean,
+  feetItem: (value) => value === null || (isRecord(value) && Result.isSuccess(waterMovementEfficiency(value))),
+  flightAllowed: isBoolean,
+  flight: (value) => isRecord(value) && isBoolean(value['enabled']),
+  jumpTrigger: (value) =>
+    isRecord(value) &&
+    isBoolean(value['wasJumping']) &&
+    Number.isSafeInteger(value['ticksLeft']) &&
+    Number(value['ticksLeft']) >= 0,
+  velocity: (value) => isFiniteRecord(value, ['x', 'y', 'z']),
+  isGrounded: isBoolean,
+  accumulatedFallDistance: isNonnegativeFiniteNumber,
+  landingImpact: (value) => isOptionOf(value, (impact) => isFiniteRecord(impact, ['fallDistance', 'impactVelocityY'])),
+  physicsConfig: (value) => isOptionOf(value, (config) => invalidSimPhysicsConfig(config) === undefined),
+}
+
+/**
+ * Checks a `SimFrameState` a caller built (or kept) itself, at construction: every field must be a
+ * `Ref`, and hold a value of the right shape now. Nothing is checked again later, so a host that
+ * writes a bad value afterwards gets the same defect in that tick as it would from the input port.
+ */
+const invalidSimFrameState = (state: unknown): SimPhysicsConfigError | undefined => {
+  const rejected: SimPhysicsConfigError = { _tag: 'SimPhysicsConfigError', field: 'state' }
+  if (!isRecord(state)) return rejected
+  const valid = Object.entries(frameStateChecks).every(([key, check]) => {
+    const ref = state[key]
+    return isRef(ref) && check(Ref.getUnsafe(ref))
+  })
+  return valid ? undefined : rejected
+}
 
 /**
  * The one stage mc-sim registers.
@@ -598,60 +649,47 @@ export const makeSimStages: Effect.Effect<
   return simStages(state, time, player, crops)
 })
 
+const SIM_STAGE_SERVICES = Effect.all({
+  time: TimeService,
+  player: PlayerService,
+  crops: CropService,
+})
+
+/** The stages over a state the caller already holds (validated by the caller). */
+const stagesOver = (
+  state: SimFrameState,
+): Effect.Effect<ReadonlyArray<StageRegistration>, never, TimeService | PlayerService | CropService> =>
+  Effect.map(SIM_STAGE_SERVICES, ({ time, player, crops }) => simStages(state, time, player, crops))
+
+/**
+ * `state` is optional: omitted, a fresh state is made as before. Supplied, the stages run over it,
+ * so a host that reads and writes the state itself keeps one copy. It is checked at construction;
+ * a state that is not a record of `Ref`s holding valid values fails with `field: 'state'`.
+ */
 export const makeSimStagesWithPhysics = (
   config: SimPhysicsConfig,
+  state?: SimFrameState,
 ): Effect.Effect<ReadonlyArray<StageRegistration>, SimPhysicsConfigError, TimeService | PlayerService | CropService> => {
-  const error = invalidSimPhysicsConfig(config)
+  const error = invalidSimPhysicsConfig(config) ?? (state === undefined ? undefined : invalidSimFrameState(state))
   if (error !== undefined) return Effect.fail(error)
   return Effect.gen(function* () {
-    const time = yield* TimeService
-    const player = yield* PlayerService
-    const crops = yield* CropService
-    const state = yield* makeSimFrameState
-    yield* Ref.set(state.physicsConfig, Option.some(config))
-    return simStages(state, time, player, crops)
+    const frameState = state ?? (yield* makeSimFrameState)
+    yield* Ref.set(frameState.physicsConfig, Option.some(config))
+    return yield* stagesOver(frameState)
   })
 }
 
 /**
- * mc-sim as a `GameModule` (plan.md §4.1).
- *
- * Read the type parameters as the argument for `RRegister` being separate from
- * `RIn`:
- *
- *   ROut      = InventoryService | PlayerService | TimeService | CropService — mc-sim provides them
- *   RIn       = never  — nothing has to be given for those Layers to build
- *   RRegister = PlayerService | TimeService | CropService — registering `sim:physics` needs three
- *
- * Both registration services are in `ROut` and neither is in `RIn`. Collapsing
- * `RRegister` into `RIn` would demand that a host supply the very services this
- * module ships — the same inversion mc-render documents for `InputService`.
- * The Layer's `ItemStackFailure` channel remains visible on the module so a
- * failed kernel stack construction is handled by its host during startup.
- *
- * ---------------------------------------------------------------------------
- * Why `layers` carries `InventoryService` too, and what that does NOT settle
- * ---------------------------------------------------------------------------
- *
- * No stage here touches the inventory. It is in `ROut` because `ROut` is "what
- * this module provides to a running game", and mc-compose's
- * `docs/e2e-triage.md` §4.3 measured what goes wrong without a single place that
- * builds it: mx-gameplay writes to an `InventoryService` and mx-ui reads one,
- * both must see ONE instance, and `InventoryServiceLayer` is `Layer.effect` so
- * every separate `Effect.provide` builds another. A `GameModule` is the shape in
- * which a host provides the Layer once and takes `frameStages` from inside that
- * same provide, so the mistake becomes unwritable.
- *
- * It does not settle §4.3's actual question, which is WHO provides it: mc-compose
- * may not import mc-sim through an inverted dependency, so the answer lies with
- * whoever builds the browser entry point. This file only makes sure
- * that when that is decided there is exactly one thing to hand them.
- *
- * `GameLoop` is deliberately NOT in `ROut`. It takes the `FrameHandler` that a
- * host assembles from mc-compose's resolved order, so it is constructed by the
- * host that owns the order, not shipped inside the module whose stages the order
- * contains.
+ * The stages over a state the caller holds, with no physics configuration of their own: the caller
+ * may set `physicsConfig` in the state itself. Checked like the optional `state` above.
  */
+export const makeSimStagesFor = (
+  state: SimFrameState,
+): Effect.Effect<ReadonlyArray<StageRegistration>, SimPhysicsConfigError, TimeService | PlayerService | CropService> => {
+  const error = invalidSimFrameState(state)
+  return error === undefined ? stagesOver(state) : Effect.fail(error)
+}
+
 export const simModule: GameModule<
   InventoryService | PlayerService | TimeService | CropService,
   ItemStackFailure | PlayerServiceInputError | RecipeFailure | PlayerStorageFailure,
@@ -682,6 +720,23 @@ export const simModule: GameModule<
  * providing one twice is two services, and a stage closes over the instance it
  * was handed.
  */
+/** The type of `simModule`, so a module built over a caller's state has the same shape. */
+export type SimGameModule = typeof simModule
+
+/**
+ * `simModule` over a state the caller holds, for a host that reads and writes the state itself.
+ * `GameModule.frameStages` cannot fail, so the state is checked here, at construction, and a bad one
+ * fails with `field: 'state'` instead of becoming a defect when the stages are built.
+ */
+export const makeSimModuleFor = (
+  state: SimFrameState,
+): Effect.Effect<SimGameModule, SimPhysicsConfigError> => {
+  const error = invalidSimFrameState(state)
+  return error === undefined
+    ? Effect.succeed({ ...simModule, frameStages: stagesOver(state) })
+    : Effect.fail(error)
+}
+
 export const makeSimStagesForPreview: Effect.Effect<
   { readonly state: SimFrameState; readonly stages: ReadonlyArray<StageRegistration> },
   never,
@@ -701,6 +756,7 @@ export const makeSimStagesForPreview: Effect.Effect<
  */
 export const makeControllableSimStagesWithPhysics = (
   config: SimPhysicsConfig,
+  state?: SimFrameState,
 ): Effect.Effect<
   {
     readonly state: SimFrameState
@@ -710,14 +766,11 @@ export const makeControllableSimStagesWithPhysics = (
   SimPhysicsConfigError,
   TimeService | PlayerService | CropService
 > => {
-  const error = invalidSimPhysicsConfig(config)
+  const error = invalidSimPhysicsConfig(config) ?? (state === undefined ? undefined : invalidSimFrameState(state))
   if (error !== undefined) return Effect.fail(error)
   return Effect.gen(function* () {
-    const time = yield* TimeService
-    const player = yield* PlayerService
-    const crops = yield* CropService
-    const state = yield* makeSimFrameState
-    yield* Ref.set(state.physicsConfig, Option.some(config))
-    return { state, stages: simStages(state, time, player, crops), input: makeSimInputPort(state) }
+    const frameState = state ?? (yield* makeSimFrameState)
+    yield* Ref.set(frameState.physicsConfig, Option.some(config))
+    return { state: frameState, stages: yield* stagesOver(frameState), input: makeSimInputPort(frameState) }
   })
 }
