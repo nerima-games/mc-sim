@@ -33,14 +33,10 @@ export type BlockPlacementDecision =
 
 export type PlaceableBlock = { readonly id: BlockId; readonly type: BlockType }
 
-// mc-kernel exposes hardness and piston capability, but not a semantic
-// "unbreakable" flag; keep the vanilla sentinel policy at this boundary.
-const BEDROCK_HARDNESS = 100
-const UNBREAKABLE_HARDNESS = 9000
-
-const isUnbreakable = (block: ResolvedBlock): boolean =>
-  block.properties.hardness >= UNBREAKABLE_HARDNESS ||
-  (block.capabilities.pistonImmovable && block.properties.hardness >= BEDROCK_HARDNESS)
+// mc-kernel has no semantic "unbreakable" flag. Since 0.18.0 its hardness is the
+// vanilla destroy time, where a negative value (-1) means the block cannot be broken.
+// Fluids carry a positive 100 and are not unbreakable by this rule.
+const isUnbreakable = (block: ResolvedBlock): boolean => block.properties.hardness < 0
 
 const brokenDecision = (
   id: BlockId,

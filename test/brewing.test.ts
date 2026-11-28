@@ -47,7 +47,7 @@ describe('brewing domain', () => {
       input: 'water_bottle',
       output: 'awkward_potion',
     })
-    expect(VANILLA_BREWING_RECIPES).toHaveLength(8)
+    expect(VANILLA_BREWING_RECIPES).toHaveLength(9)
     expect(VANILLA_BREWING_RECIPES[0]?._tag).toBe('Brewing')
     expect(VANILLA_BREWING_RECIPES.find(({ id }) => id === 'minecraft:strong_swiftness')).toMatchObject({
       ingredient: 'glowstone_dust',
@@ -68,6 +68,11 @@ describe('brewing domain', () => {
       ingredient: 'glowstone_dust',
       input: 'potion_of_healing',
       output: 'potion_of_healing_ii',
+    })
+    expect(VANILLA_BREWING_RECIPES.find(({ id }) => id === 'minecraft:awkward_and_glowstone_to_healing')).toMatchObject({
+      ingredient: 'glowstone_dust',
+      input: 'awkward_potion',
+      output: 'potion_of_healing',
     })
     expect(BREWING_FUEL_ITEM).toBe('blaze_powder')
     expect(BREWING_FUEL_CHARGES).toBe(BREWING_MAX_FUEL_CHARGES)
