@@ -95,6 +95,7 @@ import {
   PLAYER_HALF_HEIGHT,
   PLAYER_HALF_WIDTH,
   advanceFallTracking,
+  applyFluidMotion,
   applyMovementFriction,
   applyMovementInput,
   centreOfFoot,
@@ -123,7 +124,16 @@ import {
   type Position,
   type StageRegistration,
 } from '@nerima-games/mc-kernel'
-import { clearsFallDistance, movementConfigFor, movementContextAt } from './player-movement.js'
+import { waterMovementEfficiency } from '../domain/depth-strider.js'
+import type { EquipmentItem } from '../domain/equipment.js'
+import {
+  FULL_WATER,
+  isOnClimbable,
+  movementConfigFor,
+  movementContextAt,
+  waterMotionCoefficients,
+  waterMovementConfig,
+} from './player-movement.js'
 import { SIM_STAGE_IDS } from './stage-ids.js'
 
 export type MovementIntent = {
@@ -244,6 +254,8 @@ export type SimFrameState = {
   readonly movementIntent: Ref.Ref<MovementIntent>
   readonly jumpIntent: Ref.Ref<boolean>
   readonly sneakIntent: Ref.Ref<boolean>
+  /** The boots the player wears; the stage reads their depth_strider level for water movement. */
+  readonly feetItem: Ref.Ref<EquipmentItem | null>
   readonly velocity: Ref.Ref<VelocityVector>
   readonly isGrounded: Ref.Ref<boolean>
   readonly accumulatedFallDistance: Ref.Ref<number>
@@ -255,6 +267,7 @@ export type SimInputPort = {
   readonly setMovementIntent: (intent: MovementIntent) => Effect.Effect<void>
   readonly setJumpIntent: (pressed: boolean) => Effect.Effect<void>
   readonly setSneakIntent: (pressed: boolean) => Effect.Effect<void>
+  readonly setFeetItem: (item: EquipmentItem | null) => Effect.Effect<void>
 }
 
 const boundedIntent = (value: number): number =>
@@ -268,6 +281,7 @@ export const makeSimInputPort = (state: SimFrameState): SimInputPort => ({
     }),
   setJumpIntent: (pressed) => Ref.set(state.jumpIntent, pressed),
   setSneakIntent: (pressed) => Ref.set(state.sneakIntent, pressed),
+  setFeetItem: (item) => Ref.set(state.feetItem, item),
 })
 
 /**
@@ -286,6 +300,7 @@ export const makeSimFrameState: Effect.Effect<SimFrameState> = Effect.gen(functi
     movementIntent: Ref.make<MovementIntent>({ forward: 0, strafe: 0 }),
     jumpIntent: Ref.make(false),
     sneakIntent: Ref.make(false),
+    feetItem: Ref.make<EquipmentItem | null>(null),
     velocity: Ref.make<VelocityVector>({
       x: zeroVelocity,
       y: zeroVelocity,
@@ -426,8 +441,16 @@ export const simStages = (
         const contextBefore = yield* Effect.orDie(
           Effect.fromResult(movementContextAt(resolveOptions, priorBody, wasGrounded || supportedNow)),
         )
+        const efficiency = yield* Effect.orDie(
+          Effect.fromResult(waterMovementEfficiency(yield* Ref.get(state.feetItem))),
+        )
+        const inputConfig = contextBefore.inFluid
+          ? yield* Effect.orDie(
+              Effect.fromResult(waterMovementConfig(movementConfig, efficiency, contextBefore.isGrounded)),
+            )
+          : movementConfig
         const body = yield* Effect.orDie(
-          Effect.fromResult(applyMovementInput(priorBody, movementInput, contextBefore, movementConfig)),
+          Effect.fromResult(applyMovementInput(priorBody, movementInput, contextBefore, inputConfig)),
         )
         // `stepBody` is the only mc-physics entry that applies the sneak edge clamp
         // (`resolveBody` alone has no previous position to clamp against). Fall
@@ -455,8 +478,9 @@ export const simStages = (
         const contextAfter = yield* Effect.orDie(
           Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
         )
-        const fallDoesNotCount = yield* Effect.orDie(Effect.fromResult(clearsFallDistance(contextAfter)))
-        if (fallDoesNotCount) {
+        const onClimbable = yield* Effect.orDie(Effect.fromResult(isOnClimbable(contextAfter)))
+        // Vanilla clears the fall distance every tick the body is in water or on a ladder.
+        if (contextAfter.inFluid || onClimbable) {
           // `landingImpact` was already cleared at the start of the tick.
           yield* Ref.set(state.accumulatedFallDistance, 0)
         } else {
@@ -465,11 +489,21 @@ export const simStages = (
           }
           yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
         }
-        const settled = yield* Effect.orDie(
-          Effect.fromResult(
-            applyMovementFriction(resolvedBody.body, movementInput, contextAfter, movementConfig),
-          ),
-        )
+        // In water the horizontal drag of Java's `travelInWater` replaces ground and air friction.
+        // A climbable block keeps the friction path, which also holds the climb speed limits.
+        const settled = contextAfter.inFluid && !onClimbable
+          ? yield* Effect.orDie(
+              Effect.fromResult(
+                Result.flatMap(waterMotionCoefficients(efficiency, resolvedBody.isGrounded), (coefficients) =>
+                  applyFluidMotion(resolvedBody.body, dt, FULL_WATER, coefficients),
+                ),
+              ),
+            )
+          : yield* Effect.orDie(
+              Effect.fromResult(
+                applyMovementFriction(resolvedBody.body, movementInput, contextAfter, movementConfig),
+              ),
+            )
         yield* Ref.set(
           state.velocity,
           {

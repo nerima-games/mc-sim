@@ -15,6 +15,7 @@ import {
   PLAYER_HALF_WIDTH,
   DEFAULT_MOVEMENT_CONFIG,
 } from '@nerima-games/mc-physics'
+import { enchantmentsComponent } from '@nerima-games/mc-kernel/domain/item-enchantments'
 import { Effect, Layer, Option, Ref, Result } from 'effect'
 import {
   DeltaTimeSecs,
@@ -28,6 +29,9 @@ import { CropServiceLayer } from '../src/application/crop-service'
 import { InventoryServiceLayer } from '../src/application/inventory-service'
 import { PlayerService, PlayerServiceLayer } from '../src/application/player-service'
 import { TimeServiceLayer } from '../src/application/time-service'
+import { DEPTH_STRIDER_ENCHANTMENT_ID } from '../src/domain/depth-strider'
+import type { EquipmentItem } from '../src/domain/equipment'
+import { itemStack } from '../src/domain/inventory'
 import { VANILLA_WALK_SPEED } from '../src/stages/player-movement'
 import {
   makeControllableSimStagesWithPhysics,
@@ -93,6 +97,7 @@ const walk = (
   options: {
     readonly sneak?: boolean
     readonly jump?: boolean
+    readonly boots?: EquipmentItem | null
     readonly start?: readonly [number, number, number]
   } = {},
 ) =>
@@ -103,6 +108,7 @@ const walk = (
     yield* player.moveTo(kernelPosition(PositionAxis(x), PositionAxis(y), PositionAxis(z)))
     yield* input.setSneakIntent(options.sneak ?? false)
     yield* input.setJumpIntent(options.jump ?? false)
+    yield* input.setFeetItem(options.boots ?? null)
     const samples: Array<Sample> = []
     for (const intent of intents) {
       yield* input.setMovementIntent(intent)
@@ -263,6 +269,124 @@ describe('block surfaces', () => {
         const plain = yield* walk(floorOf(PLAIN_BLOCK), repeat(forward, 80))
 
         expect(lastStep(soulSand) / lastStep(plain)).toBeCloseTo(2.508 / VANILLA_WALK_SPEED, 3)
+      }),
+    ),
+  )
+})
+
+/** Iron boots carrying depth_strider at `level`, or plain boots when `level` is undefined. */
+const bootsWith = (level?: number): EquipmentItem => {
+  const plain = Result.getOrThrow(itemStack('iron_boots', 1))
+  if (level === undefined) return { ...plain, durability: null }
+  const enchantments = Result.getOrThrow(enchantmentsComponent({ [DEPTH_STRIDER_ENCHANTMENT_ID]: level }))
+  const enchanted = Result.getOrThrow(itemStack('iron_boots', 1, { components: { ...plain.components, enchantments } }))
+  return { ...enchanted, durability: null }
+}
+
+describe('walking in water', () => {
+  // Water fills y = 0..30 over the floor. Starting on the floor the body is grounded; starting
+  // high up it stays off the ground for the whole run.
+  const pool = makeConfig((_bx, by) => by === -1, (_bx, by) => (by >= 0 && by < 30 ? WATER : by === -1 ? PLAIN_BLOCK : 0))
+  const GROUND_ACCELERATION_PER_TICK = WALK_SPEED * (1 - GROUND_FRICTION)
+  const AIR_ACCELERATION_PER_TICK = 8 / 20
+
+  /** Steady distance per tick from Java's `travelInWater`: speed = a / (1 - m) with both lerped by the efficiency. */
+  const waterStep = (level: number, grounded: boolean): number => {
+    const efficiency = Math.min(1, level / 3) * (grounded ? 1 : 0.5)
+    const slowDown = 0.8 + (0.546 - 0.8) * efficiency
+    const acceleration = AIR_ACCELERATION_PER_TICK + (GROUND_ACCELERATION_PER_TICK - AIR_ACCELERATION_PER_TICK) * efficiency
+    return (acceleration / (1 - slowDown)) * 0.05
+  }
+  // Off the ground the run is short enough that the body is still sinking when it ends: 30 ticks
+  // from y = 28 is about 11 blocks of a 28-block fall, and the drag has converged by then.
+  const stepIn = (level: number | undefined, grounded: boolean) =>
+    Effect.map(
+      grounded
+        ? walk(pool, repeat(forward, 80), { boots: bootsWith(level) })
+        : walk(pool, repeat(forward, 30), { boots: bootsWith(level), start: [0.5, 28, 0.5] }),
+      lastStep,
+    )
+
+  it.effect('without depth_strider moves at 0.1 blocks per tick, 2 blocks per second', () =>
+    run(
+      Effect.gen(function* () {
+        // a = 0.4 blocks/s per tick and a drag of 0.8: 0.4 / 0.2 = 2 blocks/s.
+        expect(yield* stepIn(undefined, true)).toBeCloseTo(0.1, 3)
+        expect(waterStep(0, true)).toBeCloseTo(0.1, 6)
+      }),
+    ),
+  )
+
+  it.effect('speeds up with each depth_strider level on the bottom', () =>
+    run(
+      Effect.gen(function* () {
+        const steps = [yield* stepIn(undefined, true)]
+        for (const level of [1, 2, 3]) {
+          const step = yield* stepIn(level, true)
+          expect(step).toBeCloseTo(waterStep(level, true), 2)
+          steps.push(step)
+        }
+
+        expect(steps[1] ?? 0).toBeGreaterThan(steps[0] ?? 1)
+        expect(steps[2] ?? 0).toBeGreaterThan(steps[1] ?? 1)
+        expect(steps[3] ?? 0).toBeGreaterThan(steps[2] ?? 1)
+      }),
+    ),
+  )
+
+  it.effect('reaches walking speed at level 3', () =>
+    run(
+      Effect.gen(function* () {
+        const onLand = lastStep(yield* walk(floorOf(PLAIN_BLOCK), repeat(forward, 80)))
+
+        expect(yield* stepIn(3, true)).toBeCloseTo(onLand, 2)
+      }),
+    ),
+  )
+
+  it.effect('treats levels above 3 as level 3', () =>
+    run(
+      Effect.gen(function* () {
+        const three = yield* stepIn(3, true)
+
+        expect(yield* stepIn(4, true)).toBeCloseTo(three, 8)
+        expect(yield* stepIn(10, true)).toBeCloseTo(three, 8)
+      }),
+    ),
+  )
+
+  it.effect('gets only half the effect off the ground', () =>
+    run(
+      Effect.gen(function* () {
+        expect(yield* stepIn(undefined, false)).toBeCloseTo(0.1, 3)
+        expect(yield* stepIn(3, false)).toBeCloseTo(waterStep(3, false), 2)
+        expect(waterStep(3, false)).toBeLessThan(waterStep(3, true))
+      }),
+    ),
+  )
+
+  it.effect('has no effect out of water', () =>
+    run(
+      Effect.gen(function* () {
+        const plain = lastStep(yield* walk(floorOf(PLAIN_BLOCK), repeat(forward, 80), { boots: bootsWith() }))
+        const strider = lastStep(yield* walk(floorOf(PLAIN_BLOCK), repeat(forward, 80), { boots: bootsWith(3) }))
+
+        expect(strider).toBeCloseTo(plain, 8)
+      }),
+    ),
+  )
+
+  it.effect('keeps the ladder climb limits for a body that is in water and on a ladder', () =>
+    run(
+      Effect.gen(function* () {
+        // Water in cells y = 0..1 and a ladder above it; the body, standing at y = 1.2, overlaps both.
+        const mixed = makeConfig(
+          (_bx, by) => by === -1,
+          (_bx, by) => (by >= 0 && by < 2 ? WATER : by >= 2 && by < 8 ? LADDER : by === -1 ? PLAIN_BLOCK : 0),
+        )
+        const samples = yield* walk(mixed, repeat(idle, 3), { jump: true, start: [0.5, 1.2, 0.5] })
+
+        expect(samples[0]?.vy ?? 0).toBeCloseTo(Number(DEFAULT_MOVEMENT_CONFIG.climbSpeed), 3)
       }),
     ),
   )

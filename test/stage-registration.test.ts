@@ -31,7 +31,7 @@ import {
   InventoryService,
   InventoryServiceLayer,
 } from '../src/application/inventory-service'
-import type { ItemStackFailure } from '../src/domain/inventory'
+import { itemStack, type ItemStackFailure } from '../src/domain/inventory'
 import type { PlayerStorageFailure } from '../src/domain/player-storage'
 import type { RecipeFailure } from '../src/domain/recipe'
 import { PlayerService, PlayerServiceLayer, type PlayerServiceInputError } from '../src/application/player-service'
@@ -331,6 +331,7 @@ describe('the stage works through the services, and keeps no copy of what they o
         'movementIntent',
         'jumpIntent',
         'sneakIntent',
+        'feetItem',
         'velocity',
         'isGrounded',
         'accumulatedFallDistance',
@@ -341,6 +342,7 @@ describe('the stage works through the services, and keeps no copy of what they o
       expect(yield* Ref.get(state.movementIntent)).toStrictEqual({ forward: 0, strafe: 0 })
       expect(yield* Ref.get(state.jumpIntent)).toBe(false)
       expect(yield* Ref.get(state.sneakIntent)).toBe(false)
+      expect(yield* Ref.get(state.feetItem)).toBeNull()
       expect(yield* Ref.get(state.velocity)).toStrictEqual(velocity(0, 0, 0))
       expect(yield* Ref.get(state.isGrounded)).toBe(false)
       expect(yield* Ref.get(state.accumulatedFallDistance)).toBe(0)
@@ -439,7 +441,10 @@ describe('the physical simulation path is opt-in and player pose remains authori
       yield* input.setMovementIntent({ forward: 4, strafe: Number.NaN })
       yield* input.setJumpIntent(true)
       yield* input.setSneakIntent(true)
+      const boots = { ...Result.getOrThrow(itemStack('iron_boots', 1)), durability: null }
+      yield* input.setFeetItem(boots)
 
+      expect(yield* Ref.get(state.feetItem)).toBe(boots)
       expect(yield* Ref.get(state.movementIntent)).toStrictEqual({ forward: 1, strafe: 0 })
       expect(yield* Ref.get(state.jumpIntent)).toBe(true)
       expect(yield* Ref.get(state.sneakIntent)).toBe(true)
