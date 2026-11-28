@@ -3,6 +3,7 @@ import {
   BlocksPerSecondSquared,
   DEFAULT_MOVEMENT_CONFIG,
   entityAABB,
+  movementCoefficientsForBlockId,
   sampleBlockHazards,
   type Body,
   type BlocksPerSecond,
@@ -11,7 +12,7 @@ import {
   type ResolveError,
   type ResolveOptions,
 } from '@nerima-games/mc-physics'
-import { BlockAxis, BlockId, PositionAxis } from '@nerima-games/mc-kernel'
+import { BlockAxis, BlockId, PositionAxis, fluidKindOfBlockId } from '@nerima-games/mc-kernel'
 
 /**
  * The steady-state walking speed `DEFAULT_MOVEMENT_CONFIG` produces on ordinary
@@ -124,3 +125,26 @@ export const movementContextAt = (
     }),
   )
 }
+
+/**
+ * Whether the body is in water or on a climbable block, where a fall counts for
+ * nothing: vanilla clears fall distance every tick it holds, so entering water or
+ * grabbing a ladder starts the distance again from zero and a landing there
+ * deals no impact.
+ *
+ * Decided from the blocks the body overlaps, not from its vertical speed, so it
+ * does not depend on how mc-physics integrates a body on a ladder. Water and
+ * ladders by identity need `blockIdAt` (see `movementContextAt`); a block with the
+ * `climbable` capability counts without it.
+ */
+export const clearsFallDistance = (context: MovementContext): Result.Result<boolean, ResolveError> =>
+  context.climbable
+    ? Result.succeed(true)
+    : Result.map(
+        Result.all(
+          context.movementBlockIds.map((id) =>
+            Result.all([fluidKindOfBlockId(id), movementCoefficientsForBlockId(id)]),
+          ),
+        ),
+        (blocks) => blocks.some(([fluid, coefficients]) => fluid === 'water' || coefficients.climbable),
+      )
