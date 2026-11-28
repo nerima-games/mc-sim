@@ -96,8 +96,6 @@ import {
   PLAYER_HALF_WIDTH,
   advanceFallTracking,
   applyCreativeFlightInput,
-  applyFluidMotion,
-  applyMovementFriction,
   applyMovementInput,
   centreOfFoot,
   createCreativeFlightState,
@@ -133,16 +131,14 @@ import type { EquipmentItem } from '../domain/equipment.js'
 import {
   FLIGHT_CONTEXT,
   FLIGHT_VERTICAL_SPEED,
-  FULL_WATER,
   INITIAL_JUMP_TRIGGER,
   NO_GRAVITY,
   advanceJumpTrigger,
-  flightMovementConfig,
+  inputMovementConfig,
   isOnClimbable,
   movementConfigFor,
   movementContextAt,
-  waterMotionCoefficients,
-  waterMovementConfig,
+  settleBody,
   type JumpTrigger,
 } from './player-movement.js'
 import { SIM_STAGE_IDS } from './stage-ids.js'
@@ -483,13 +479,9 @@ export const simStages = (
         const efficiency = yield* Effect.orDie(
           Effect.fromResult(waterMovementEfficiency(yield* Ref.get(state.feetItem))),
         )
-        const inputConfig = flying
-          ? flightMovementConfig(movementConfig)
-          : contextBefore.inFluid
-            ? yield* Effect.orDie(
-                Effect.fromResult(waterMovementConfig(movementConfig, efficiency, contextBefore.isGrounded)),
-              )
-            : movementConfig
+        const inputConfig = yield* Effect.orDie(
+          Effect.fromResult(inputMovementConfig(movementConfig, contextBefore, flying, efficiency)),
+        )
         const moved = yield* Effect.orDie(
           Effect.fromResult(applyMovementInput(priorBody, movementInput, contextBefore, inputConfig)),
         )
@@ -544,21 +536,19 @@ export const simStages = (
           }
           yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
         }
-        // In water the horizontal drag of Java's `travelInWater` replaces ground and air friction.
-        // A climbable block keeps the friction path, which also holds the climb speed limits.
-        const settled = contextAfter.inFluid && !onClimbable
-          ? yield* Effect.orDie(
-              Effect.fromResult(
-                Result.flatMap(waterMotionCoefficients(efficiency, resolvedBody.isGrounded), (coefficients) =>
-                  applyFluidMotion(resolvedBody.body, dt, FULL_WATER, coefficients),
-                ),
-              ),
-            )
-          : yield* Effect.orDie(
-              Effect.fromResult(
-                applyMovementFriction(resolvedBody.body, movementInput, contextAfter, movementConfig),
-              ),
-            )
+        const settled = yield* Effect.orDie(
+          Effect.fromResult(
+            settleBody({
+              body: resolvedBody.body,
+              input: movementInput,
+              context: contextAfter,
+              config: movementConfig,
+              onClimbable,
+              efficiency,
+              deltaTime: dt,
+            }),
+          ),
+        )
         yield* Ref.set(
           state.velocity,
           {

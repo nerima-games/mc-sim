@@ -4,6 +4,8 @@ import {
   BlocksPerSecondSquared,
   DEFAULT_MOVEMENT_CONFIG,
   PerSecond,
+  applyFluidMotion,
+  applyMovementFriction,
   entityAABB,
   movementCoefficientsForBlockId,
   sampleBlockHazards,
@@ -14,12 +16,14 @@ import {
   type MovementConfig,
   type MovementContext,
   type MovementFactor,
+  type MovementInput,
   type ResolveError,
   type ResolveOptions,
 } from '@nerima-games/mc-physics'
 import {
   BlockAxis,
   BlockId,
+  type DeltaTimeSecs,
   NonNegativeTickCount,
   PositionAxis,
   fluidKindOfBlockId,
@@ -301,3 +305,44 @@ export const FLIGHT_CONTEXT: MovementContext = {
 
 /** Gravity is off while flying. */
 export const NO_GRAVITY: IntegrationOptions = { gravityY: BlocksPerSecondSquared(0) }
+
+/**
+ * The configuration `applyMovementInput` runs with this tick: flight, water, or the plain one.
+ * Flight wins over water, as Java's `isAffectedByFluids` is off while flying.
+ */
+export const inputMovementConfig = (
+  config: MovementConfig,
+  context: MovementContext,
+  flying: boolean,
+  efficiency: MovementFactor,
+): Result.Result<MovementConfig, Brand.BrandError> => {
+  if (flying) return Result.succeed(flightMovementConfig(config))
+  return context.inFluid
+    ? waterMovementConfig(config, efficiency, context.isGrounded)
+    : Result.succeed(config)
+}
+
+export type SettleRequest = Readonly<{
+  readonly body: Body
+  readonly input: MovementInput
+  readonly context: MovementContext
+  readonly config: MovementConfig
+  readonly onClimbable: boolean
+  readonly efficiency: MovementFactor
+  readonly deltaTime: DeltaTimeSecs
+}>
+
+/**
+ * The velocity a body keeps after it has moved. In water the horizontal drag of Java's
+ * `travelInWater` replaces ground and air friction; a climbable block keeps the friction path,
+ * which also holds the climb speed limits.
+ */
+export const settleBody = (request: SettleRequest): Result.Result<Body, Brand.BrandError | RangeError> => {
+  const { body, input, context, config, onClimbable, efficiency, deltaTime } = request
+  if (context.inFluid && !onClimbable) {
+    return Result.flatMap(waterMotionCoefficients(efficiency, context.isGrounded), (coefficients) =>
+      applyFluidMotion(body, deltaTime, FULL_WATER, coefficients),
+    )
+  }
+  return applyMovementFriction(body, input, context, config)
+}
