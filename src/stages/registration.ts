@@ -381,8 +381,6 @@ const frameStateChecks: Readonly<Record<keyof SimFrameState, (value: unknown) =>
   physicsConfig: (value) => isOptionOf(value, (config) => invalidSimPhysicsConfig(config) === undefined),
 }
 
-const FRAME_STATE_KEYS = Object.keys(frameStateChecks) as ReadonlyArray<keyof SimFrameState>
-
 /**
  * Checks a `SimFrameState` a caller built (or kept) itself, at construction: every field must be a
  * `Ref`, and hold a value of the right shape now. Nothing is checked again later, so a host that
@@ -391,9 +389,9 @@ const FRAME_STATE_KEYS = Object.keys(frameStateChecks) as ReadonlyArray<keyof Si
 const invalidSimFrameState = (state: unknown): SimPhysicsConfigError | undefined => {
   const rejected: SimPhysicsConfigError = { _tag: 'SimPhysicsConfigError', field: 'state' }
   if (!isRecord(state)) return rejected
-  const valid = FRAME_STATE_KEYS.every((key) => {
+  const valid = Object.entries(frameStateChecks).every(([key, check]) => {
     const ref = state[key]
-    return isRef(ref) && frameStateChecks[key](Ref.getUnsafe(ref))
+    return isRef(ref) && check(Ref.getUnsafe(ref))
   })
   return valid ? undefined : rejected
 }
