@@ -1,6 +1,5 @@
 import { Brand, Result } from 'effect'
 import { MovementFactor } from '@nerima-games/mc-physics'
-import type { EquipmentItem } from './equipment.js'
 
 /** Key of the `enchantments` item component (1.21.5+ format: namespaced id to level). */
 export const DEPTH_STRIDER_ENCHANTMENT_ID = 'minecraft:depth_strider'
@@ -19,9 +18,15 @@ const MAX_WATER_MOVEMENT_EFFICIENCY = 1
  * from 0 (no enchantment, no item, or another enchantment) to 1.
  */
 export const waterMovementEfficiency = (
-  item: EquipmentItem | null,
+  item: { readonly components?: unknown } | null,
 ): Result.Result<MovementFactor, Brand.BrandError> => {
-  const level = item?.components?.enchantments?.[DEPTH_STRIDER_ENCHANTMENT_ID] ?? 0
+  const components = item?.components
+  const enchantments = typeof components === 'object' && components !== null && 'enchantments' in components
+    ? components.enchantments
+    : undefined
+  const level = typeof enchantments === 'object' && enchantments !== null && DEPTH_STRIDER_ENCHANTMENT_ID in enchantments
+    ? enchantments[DEPTH_STRIDER_ENCHANTMENT_ID]
+    : 0
   return MovementFactor.result(
     typeof level === 'number' && Number.isFinite(level) ? Math.min(MAX_WATER_MOVEMENT_EFFICIENCY, level * EFFICIENCY_PER_LEVEL) : Number.NaN,
   )
