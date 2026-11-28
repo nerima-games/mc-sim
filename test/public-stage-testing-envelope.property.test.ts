@@ -79,8 +79,11 @@ const expectControllableStageOutcome = (
     expect(Object.keys(success['state']).sort()).toStrictEqual([
       'accumulatedFallDistance',
       'feetItem',
+      'flight',
+      'flightAllowed',
       'isGrounded',
       'jumpIntent',
+      'jumpTrigger',
       'landingImpact',
       'movementIntent',
       'physicsConfig',
@@ -94,6 +97,7 @@ const expectControllableStageOutcome = (
   if (isRecord(success['input'])) {
     expect(Object.keys(success['input']).sort()).toStrictEqual([
       'setFeetItem',
+      'setFlightAllowed',
       'setJumpIntent',
       'setMovementIntent',
       'setSneakIntent',
@@ -102,6 +106,7 @@ const expectControllableStageOutcome = (
     expect(typeof success['input']['setJumpIntent']).toBe('function')
     expect(typeof success['input']['setSneakIntent']).toBe('function')
     expect(typeof success['input']['setFeetItem']).toBe('function')
+    expect(typeof success['input']['setFlightAllowed']).toBe('function')
   }
 }
 

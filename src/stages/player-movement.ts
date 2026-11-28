@@ -1,5 +1,6 @@
 import { Brand, Result } from 'effect'
 import {
+  BlocksPerSecond,
   BlocksPerSecondSquared,
   DEFAULT_MOVEMENT_CONFIG,
   PerSecond,
@@ -7,8 +8,8 @@ import {
   movementCoefficientsForBlockId,
   sampleBlockHazards,
   type Body,
-  type BlocksPerSecond,
   type FluidEffects,
+  type IntegrationOptions,
   type FluidMotionCoefficients,
   type MovementConfig,
   type MovementContext,
@@ -16,7 +17,13 @@ import {
   type ResolveError,
   type ResolveOptions,
 } from '@nerima-games/mc-physics'
-import { BlockAxis, BlockId, PositionAxis, fluidKindOfBlockId } from '@nerima-games/mc-kernel'
+import {
+  BlockAxis,
+  BlockId,
+  NonNegativeTickCount,
+  PositionAxis,
+  fluidKindOfBlockId,
+} from '@nerima-games/mc-kernel'
 
 /**
  * The steady-state walking speed `DEFAULT_MOVEMENT_CONFIG` produces on ordinary
@@ -217,3 +224,80 @@ export const waterMotionCoefficients = (
     }),
   )
 }
+
+/**
+ * Creative flight, after Java Edition 26.x `LocalPlayer.aiStep`, `Player.aiStep`,
+ * `Player.travel` and `Abilities`.
+ *
+ * Double jump: a rising jump edge starts a 7-tick window (`jumpTriggerTime = 7`); another rising
+ * edge while it is still running toggles flight and closes it. Java decrements the window later
+ * in the same tick, so a second press counts from the next tick up to the sixth after the first.
+ */
+export const DOUBLE_JUMP_WINDOW_TICKS: NonNegativeTickCount = NonNegativeTickCount(7)
+
+export type JumpTrigger = Readonly<{
+  readonly ticksLeft: NonNegativeTickCount
+  readonly wasJumping: boolean
+}>
+
+export const INITIAL_JUMP_TRIGGER: JumpTrigger = { ticksLeft: NonNegativeTickCount(0), wasJumping: false }
+
+export type JumpTriggerStep = Readonly<{
+  readonly trigger: JumpTrigger
+  readonly togglePressed: boolean
+}>
+
+/** One tick of Java's double-jump detection; `togglePressed` feeds mc-physics `toggleCreativeFlight`. */
+export const advanceJumpTrigger = (
+  trigger: JumpTrigger,
+  jumpPressed: boolean,
+  flightAllowed: boolean,
+): JumpTriggerStep => {
+  const risingEdge = jumpPressed && !trigger.wasJumping
+  const opensWindow = flightAllowed && risingEdge && Number(trigger.ticksLeft) === 0
+  const toggles = flightAllowed && risingEdge && Number(trigger.ticksLeft) !== 0
+  const afterPress = opensWindow ? Number(DOUBLE_JUMP_WINDOW_TICKS) : toggles ? 0 : Number(trigger.ticksLeft)
+  return {
+    trigger: { ticksLeft: NonNegativeTickCount(Math.max(0, afterPress - 1)), wasJumping: jumpPressed },
+    togglePressed: toggles,
+  }
+}
+
+/** `Abilities.flyingSpeed`, in blocks per tick squared: the default of 0.05. */
+const FLYING_SPEED_PER_TICK = 0.05
+
+/**
+ * Input acceleration while flying: Java moves with `flyingSpeed` where it uses 0.02 in the air, so
+ * the air acceleration of 8 blocks/s^2 becomes `0.05 * 20 * 20`. Air friction (0.91) then settles
+ * horizontal speed near 11 blocks/s.
+ */
+export const flightMovementConfig = (config: MovementConfig): MovementConfig => ({
+  ...config,
+  airAcceleration: BlocksPerSecondSquared(FLYING_SPEED_PER_TICK * TICKS_PER_SECOND * TICKS_PER_SECOND),
+})
+
+/**
+ * Vertical speed while a jump or sneak key is held: Java adds `flyingSpeed * 3` per tick and scales
+ * the vertical speed by 0.6 afterwards, so it settles at `0.15 / (1 - 0.6)` blocks per tick, 7.5
+ * blocks per second. mc-physics sets it directly instead of building it up.
+ */
+export const FLIGHT_VERTICAL_SPEED: BlocksPerSecond = BlocksPerSecond(
+  ((FLYING_SPEED_PER_TICK * 3) / (1 - 0.6)) * TICKS_PER_SECOND,
+)
+
+/**
+ * A flying player is not slowed or lifted by what they overlap: Java's `isAffectedByFluids`,
+ * `onClimbable` and `getBlockSpeedFactor` all answer "no" while `abilities.flying`. The stage passes
+ * this neutral context instead of reading the world, so water, ladders, soul sand, ice and cobwebs
+ * do nothing.
+ */
+export const FLIGHT_CONTEXT: MovementContext = {
+  isGrounded: false,
+  inFluid: false,
+  climbable: false,
+  surfaceBlockId: null,
+  movementBlockIds: [],
+}
+
+/** Gravity is off while flying. */
+export const NO_GRAVITY: IntegrationOptions = { gravityY: BlocksPerSecondSquared(0) }

@@ -95,15 +95,19 @@ import {
   PLAYER_HALF_HEIGHT,
   PLAYER_HALF_WIDTH,
   advanceFallTracking,
+  applyCreativeFlightInput,
   applyFluidMotion,
   applyMovementFriction,
   applyMovementInput,
   centreOfFoot,
+  createCreativeFlightState,
   footOfCentre,
   integrateBody,
   resolveBody,
   stepBody,
+  toggleCreativeFlight,
   type Body,
+  type CreativeFlightState,
   type FallTrackingState,
   type MovementInput,
   type ResolveOptions,
@@ -127,12 +131,19 @@ import {
 import { waterMovementEfficiency } from '../domain/depth-strider.js'
 import type { EquipmentItem } from '../domain/equipment.js'
 import {
+  FLIGHT_CONTEXT,
+  FLIGHT_VERTICAL_SPEED,
   FULL_WATER,
+  INITIAL_JUMP_TRIGGER,
+  NO_GRAVITY,
+  advanceJumpTrigger,
+  flightMovementConfig,
   isOnClimbable,
   movementConfigFor,
   movementContextAt,
   waterMotionCoefficients,
   waterMovementConfig,
+  type JumpTrigger,
 } from './player-movement.js'
 import { SIM_STAGE_IDS } from './stage-ids.js'
 
@@ -256,6 +267,12 @@ export type SimFrameState = {
   readonly sneakIntent: Ref.Ref<boolean>
   /** The boots the player wears; the stage reads their depth_strider level for water movement. */
   readonly feetItem: Ref.Ref<EquipmentItem | null>
+  /** Whether the game mode lets the player fly (Java's `abilities.mayfly`); a host writes it. */
+  readonly flightAllowed: Ref.Ref<boolean>
+  /** Creative flight. Toggled by a double jump while allowed, cleared on landing and when not allowed. */
+  readonly flight: Ref.Ref<CreativeFlightState>
+  /** The double-jump window and the previous tick's jump key. */
+  readonly jumpTrigger: Ref.Ref<JumpTrigger>
   readonly velocity: Ref.Ref<VelocityVector>
   readonly isGrounded: Ref.Ref<boolean>
   readonly accumulatedFallDistance: Ref.Ref<number>
@@ -268,6 +285,7 @@ export type SimInputPort = {
   readonly setJumpIntent: (pressed: boolean) => Effect.Effect<void>
   readonly setSneakIntent: (pressed: boolean) => Effect.Effect<void>
   readonly setFeetItem: (item: EquipmentItem | null) => Effect.Effect<void>
+  readonly setFlightAllowed: (allowed: boolean) => Effect.Effect<void>
 }
 
 const boundedIntent = (value: number): number =>
@@ -282,6 +300,7 @@ export const makeSimInputPort = (state: SimFrameState): SimInputPort => ({
   setJumpIntent: (pressed) => Ref.set(state.jumpIntent, pressed),
   setSneakIntent: (pressed) => Ref.set(state.sneakIntent, pressed),
   setFeetItem: (item) => Ref.set(state.feetItem, item),
+  setFlightAllowed: (allowed) => Ref.set(state.flightAllowed, allowed),
 })
 
 /**
@@ -301,6 +320,9 @@ export const makeSimFrameState: Effect.Effect<SimFrameState> = Effect.gen(functi
     jumpIntent: Ref.make(false),
     sneakIntent: Ref.make(false),
     feetItem: Ref.make<EquipmentItem | null>(null),
+    flightAllowed: Ref.make(false),
+    flight: Ref.make<CreativeFlightState>(createCreativeFlightState()),
+    jumpTrigger: Ref.make(INITIAL_JUMP_TRIGGER),
     velocity: Ref.make<VelocityVector>({
       x: zeroVelocity,
       y: zeroVelocity,
@@ -385,13 +407,27 @@ export const simStages = (
         const sneakIntent = yield* Ref.get(state.sneakIntent)
         const velocity = yield* Ref.get(state.velocity)
         const wasGrounded = yield* Ref.get(state.isGrounded)
+        // Double jump, then the flight toggle. mc-physics clears flight itself when it is not allowed.
+        const flightAllowed = yield* Ref.get(state.flightAllowed)
+        const jumpStep = advanceJumpTrigger(yield* Ref.get(state.jumpTrigger), jumpIntent, flightAllowed)
+        yield* Ref.set(state.jumpTrigger, jumpStep.trigger)
+        const flight = toggleCreativeFlight(
+          yield* Ref.get(state.flight),
+          flightAllowed,
+          jumpStep.togglePressed,
+        )
+        yield* Ref.set(state.flight, flight)
+        // While flying the sneak key means "descend" (Java: no crouching while `abilities.flying`),
+        // and the jump key means "ascend", so neither takes its walking meaning.
+        const flying = flight.enabled
+        const sneaking = sneakIntent && !flying
         // `sneaking` is driven by the sneak intent alone, so a host cannot leave a
         // stale edge clamp in `config.resolve`.
         const resolveOptions: ResolveOptions = {
           ...config.resolve,
           halfWidth: PLAYER_HALF_WIDTH,
           halfHeight: PLAYER_HALF_HEIGHT,
-          sneaking: sneakIntent,
+          sneaking,
         }
         const movementConfig = yield* Effect.orDie(
           Effect.fromResult(
@@ -407,8 +443,8 @@ export const simStages = (
           strafe: movementIntent.strafe,
           yawRadians: pose.yawRadians,
           sprint: false,
-          sneak: sneakIntent,
-          jumpPressed: jumpIntent,
+          sneak: sneaking,
+          jumpPressed: jumpIntent && !flying,
         }
         const footY = yield* Effect.orDie(Effect.fromResult(FootY.result(pose.feetPosition.y)))
         const centreY = yield* Effect.orDie(
@@ -424,7 +460,7 @@ export const simStages = (
           vz: velocity.z,
         }
         let supportedNow = false
-        if (jumpIntent && !wasGrounded) {
+        if (movementInput.jumpPressed && !wasGrounded) {
           // A body at rest on a surface it has not yet been marked grounded on
           // (the first tick after a teleport) may still jump.
           const supportResolution = yield* Effect.orDie(
@@ -438,27 +474,44 @@ export const simStages = (
           )
           supportedNow = supportResolution.isGrounded
         }
-        const contextBefore = yield* Effect.orDie(
-          Effect.fromResult(movementContextAt(resolveOptions, priorBody, wasGrounded || supportedNow)),
-        )
+        // A flying body reads nothing from the world: see `FLIGHT_CONTEXT`.
+        const contextBefore = flying
+          ? FLIGHT_CONTEXT
+          : yield* Effect.orDie(
+              Effect.fromResult(movementContextAt(resolveOptions, priorBody, wasGrounded || supportedNow)),
+            )
         const efficiency = yield* Effect.orDie(
           Effect.fromResult(waterMovementEfficiency(yield* Ref.get(state.feetItem))),
         )
-        const inputConfig = contextBefore.inFluid
-          ? yield* Effect.orDie(
-              Effect.fromResult(waterMovementConfig(movementConfig, efficiency, contextBefore.isGrounded)),
-            )
-          : movementConfig
-        const body = yield* Effect.orDie(
+        const inputConfig = flying
+          ? flightMovementConfig(movementConfig)
+          : contextBefore.inFluid
+            ? yield* Effect.orDie(
+                Effect.fromResult(waterMovementConfig(movementConfig, efficiency, contextBefore.isGrounded)),
+              )
+            : movementConfig
+        const moved = yield* Effect.orDie(
           Effect.fromResult(applyMovementInput(priorBody, movementInput, contextBefore, inputConfig)),
         )
+        // Sets the vertical speed from the keys while flying and leaves the body alone otherwise.
+        const body = yield* Effect.orDie(
+          Effect.fromResult(
+            applyCreativeFlightInput(
+              moved,
+              flight,
+              { ascend: jumpIntent, descend: sneakIntent },
+              FLIGHT_VERTICAL_SPEED,
+            ),
+          ),
+        )
+        const integration = flying ? NO_GRAVITY : {}
         // `stepBody` is the only mc-physics entry that applies the sneak edge clamp
         // (`resolveBody` alone has no previous position to clamp against). Fall
         // tracking still needs the integrated body, and `integrateBody` is the same
         // pure step `stepBody` performs first.
-        const integrated = yield* Effect.orDie(Effect.fromResult(integrateBody(body, dt)))
+        const integrated = yield* Effect.orDie(Effect.fromResult(integrateBody(body, dt, integration)))
         const resolvedBody = yield* Effect.orDie(
-          Effect.fromResult(stepBody(body, dt, resolveOptions)),
+          Effect.fromResult(stepBody(body, dt, resolveOptions, integration)),
         )
         const priorAccumulatedFallDistance = yield* Ref.get(state.accumulatedFallDistance)
         const accumulatedFallDistance = yield* Effect.orDie(
@@ -475,12 +528,14 @@ export const simStages = (
         // The context at the resolved position serves two readers: fall tracking, which
         // forgets the fall while the body is in water or on a ladder, and friction, which
         // slows a body that just stepped onto ice or off a ladder by where it ended up.
-        const contextAfter = yield* Effect.orDie(
-          Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
-        )
+        const contextAfter = flying
+          ? FLIGHT_CONTEXT
+          : yield* Effect.orDie(
+              Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
+            )
         const onClimbable = yield* Effect.orDie(Effect.fromResult(isOnClimbable(contextAfter)))
-        // Vanilla clears the fall distance every tick the body is in water or on a ladder.
-        if (contextAfter.inFluid || onClimbable) {
+        // Vanilla clears the fall distance every tick the body is flying, in water or on a ladder.
+        if (flying || contextAfter.inFluid || onClimbable) {
           // `landingImpact` was already cleared at the start of the tick.
           yield* Ref.set(state.accumulatedFallDistance, 0)
         } else {
@@ -513,6 +568,8 @@ export const simStages = (
           },
         )
         yield* Ref.set(state.isGrounded, resolvedBody.isGrounded)
+        // Touching the ground ends flight (Java: `onGround() && abilities.flying` after the move).
+        if (flying && resolvedBody.isGrounded) yield* Ref.set(state.flight, createCreativeFlightState())
         const feetY = yield* Effect.orDie(
           Effect.fromResult(footOfCentre(resolvedBody.body.y, PLAYER_HALF_HEIGHT)),
         )
