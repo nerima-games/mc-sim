@@ -366,7 +366,7 @@ const frameStateChecks: Readonly<Record<keyof SimFrameState, (value: unknown) =>
   movementIntent: (value) => isFiniteRecord(value, ['forward', 'strafe']),
   jumpIntent: isBoolean,
   sneakIntent: isBoolean,
-  feetItem: (value) => value === null || isRecord(value),
+  feetItem: (value) => value === null || (isRecord(value) && Result.isSuccess(waterMovementEfficiency(value as EquipmentItem))),
   flightAllowed: isBoolean,
   flight: (value) => isRecord(value) && isBoolean(value['enabled']),
   jumpTrigger: (value) =>

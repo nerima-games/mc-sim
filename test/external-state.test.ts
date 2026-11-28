@@ -170,6 +170,11 @@ describe('a state that is not valid', () => {
     ['jumpIntent', 1],
     ['sneakIntent', 'yes'],
     ['feetItem', 5],
+    ...[-1, '1', 'invalid', Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY].map(
+      (level): readonly [keyof SimFrameState, unknown] => [
+        'feetItem', { components: { enchantments: { 'minecraft:depth_strider': level } } },
+      ],
+    ),
     ['flightAllowed', null],
     ['flight', null],
     ['flight', { enabled: 1 }],

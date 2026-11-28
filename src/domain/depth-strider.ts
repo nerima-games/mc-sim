@@ -21,6 +21,8 @@ const MAX_WATER_MOVEMENT_EFFICIENCY = 1
 export const waterMovementEfficiency = (
   item: EquipmentItem | null,
 ): Result.Result<MovementFactor, Brand.BrandError> => {
-  const level = Number(item?.components?.enchantments?.[DEPTH_STRIDER_ENCHANTMENT_ID] ?? 0)
-  return MovementFactor.result(Math.min(MAX_WATER_MOVEMENT_EFFICIENCY, level * EFFICIENCY_PER_LEVEL))
+  const level = item?.components?.enchantments?.[DEPTH_STRIDER_ENCHANTMENT_ID] ?? 0
+  return MovementFactor.result(
+    typeof level === 'number' && Number.isFinite(level) ? Math.min(MAX_WATER_MOVEMENT_EFFICIENCY, level * EFFICIENCY_PER_LEVEL) : Number.NaN,
+  )
 }
