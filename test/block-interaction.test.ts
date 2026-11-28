@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { type BlockType, blockIdOf } from '@nerima-games/mc-kernel'
+import { type BlockType, blockIdOf, propertyOfBlockId } from '@nerima-games/mc-kernel'
 import { Option, Result } from 'effect'
 import { breakBlock, placeBlock, placeableBlockFromItem } from '../src/domain/block-interaction'
 
@@ -21,6 +21,22 @@ describe('breakBlock', () => {
       kind: 'blocked',
       reason: 'unbreakable',
     })
+  })
+
+  it('treats exactly the negative-hardness blocks as unbreakable', () => {
+    const unbreakable = ['bedrock', 'end_portal_frame', 'end_portal', 'nether_portal', 'end_gateway'] as const
+    for (const type of unbreakable) {
+      // The kernel stores the vanilla unbreakable sentinel -1 for these blocks.
+      expect(Result.getOrThrow(propertyOfBlockId(id(type), 'hardness'))).toBe(-1)
+      expect(Result.getOrThrow(breakBlock(id(type)))).toStrictEqual({ kind: 'blocked', reason: 'unbreakable' })
+    }
+  })
+
+  it('does not treat the large positive fluid hardness as unbreakable', () => {
+    for (const type of ['water', 'lava'] as const) {
+      expect(Result.getOrThrow(propertyOfBlockId(id(type), 'hardness'))).toBeGreaterThan(0)
+      expect(Result.getOrThrow(breakBlock(id(type)))).toMatchObject({ kind: 'broken', type })
+    }
   })
 
   it('uses the kernel harvest context to resolve drops', () => {
