@@ -332,6 +332,9 @@ describe('the stage works through the services, and keeps no copy of what they o
         'jumpIntent',
         'sneakIntent',
         'feetItem',
+        'flightAllowed',
+        'flight',
+        'jumpTrigger',
         'velocity',
         'isGrounded',
         'accumulatedFallDistance',
@@ -343,6 +346,8 @@ describe('the stage works through the services, and keeps no copy of what they o
       expect(yield* Ref.get(state.jumpIntent)).toBe(false)
       expect(yield* Ref.get(state.sneakIntent)).toBe(false)
       expect(yield* Ref.get(state.feetItem)).toBeNull()
+      expect(yield* Ref.get(state.flightAllowed)).toBe(false)
+      expect(yield* Ref.get(state.flight)).toStrictEqual({ enabled: false })
       expect(yield* Ref.get(state.velocity)).toStrictEqual(velocity(0, 0, 0))
       expect(yield* Ref.get(state.isGrounded)).toBe(false)
       expect(yield* Ref.get(state.accumulatedFallDistance)).toBe(0)
@@ -443,8 +448,10 @@ describe('the physical simulation path is opt-in and player pose remains authori
       yield* input.setSneakIntent(true)
       const boots = { ...Result.getOrThrow(itemStack('iron_boots', 1)), durability: null }
       yield* input.setFeetItem(boots)
+      yield* input.setFlightAllowed(true)
 
       expect(yield* Ref.get(state.feetItem)).toBe(boots)
+      expect(yield* Ref.get(state.flightAllowed)).toBe(true)
       expect(yield* Ref.get(state.movementIntent)).toStrictEqual({ forward: 1, strafe: 0 })
       expect(yield* Ref.get(state.jumpIntent)).toBe(true)
       expect(yield* Ref.get(state.sneakIntent)).toBe(true)
