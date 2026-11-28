@@ -1,5 +1,21 @@
 # @nerima-games/mc-sim
 
+## 0.13.0
+
+### Minor Changes
+
+- Bump @nerima-games/mc-kernel to 0.18.0, whose block `hardness` is the vanilla destroy time. `breakBlock` now treats a block as unbreakable when its hardness is negative instead of comparing it with the retired 100 and 9000 sentinels. `end_portal`, `nether_portal` and `end_gateway` (all -1) are now blocked as unbreakable, which the old comparison missed. `water` and `lava` (hardness 100) stay breakable.
+
+- Bump @nerima-games/mc-worldgen to 0.9.2.
+
+- Move the player through mc-physics `applyMovementInput`, `stepBody` and `applyMovementFriction`. Horizontal velocity now carries over between ticks (acceleration and friction instead of an instant `walkSpeed`), and `SimFrameState.velocity` holds the velocity after friction. Add `SimInputPort.setSneakIntent` and `SimFrameState.sneakIntent`: sneaking slows the player and stops them at ledges. Ice, soul sand and ladders take effect when `SimPhysicsConfig.resolve` provides `blockIdAt`.
+
+### Patch Changes
+
+- Clear the tracked fall distance and publish no landing impact while the player overlaps water or a ladder, as vanilla does. The check uses block ids through `blockIdAt` and the `climbable` capability.
+
+- Let `makeTickService` take an optional maximum catch-up tick count. It defaults to `MAX_CATCH_UP_TICKS` (5), so existing callers are unchanged.
+
 ## 0.12.0
 
 ### Minor Changes
