@@ -182,6 +182,15 @@ describe('physics configuration validation', () => {
     }).pipe(Effect.provide(SimulationLayer)),
   )
 
+  it.effect('rejects a resolver with a null environment', () =>
+    Effect.gen(function* () {
+      const failure = yield* Effect.flip(
+        makeSimStagesWithPhysics({ ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve, environment: null as never } }),
+      )
+      expect(failure).toStrictEqual({ _tag: 'SimPhysicsConfigError', field: 'resolve' })
+    }).pipe(Effect.provide(SimulationLayer)),
+  )
+
   it.effect('rejects a blockIdAt that is not a function at construction, on resolve and on the environment', () =>
     Effect.gen(function* () {
       const onResolve: SimPhysicsConfigError = yield* Effect.flip(

@@ -98,6 +98,42 @@ it('finds a deterministic route and keeps the fixed tie order', () => {
   decodePlan(result)
 })
 
+it('finds a route after discarding a stale queued path to an already visited cell', () => {
+  const port = world({
+    bounds: { minX: 0, maxX: 4, minY: 0, maxY: 4, minZ: 0, maxZ: 2 },
+    solids: [cell(2, 2, 0), cell(1, 1, 1), cell(3, 1, 0), cell(3, 2, 2), cell(1, 1, 0)],
+    hazards: [
+      { cell: cell(2, 1, 0), kind: 'water' },
+      { cell: cell(3, 1, 2), kind: 'lava' },
+      { cell: cell(2, 1, 1), kind: 'cactus' },
+      { cell: cell(2, 2, 2), kind: 'fire' },
+    ],
+  })
+  const result = planMobPathsForTick({
+    requests: [{ start: cell(0, 1, 1), goal: cell(4, 1, 1), profile: ground(0.8, 1.8) }],
+    world: port,
+  })
+  expect(result).toStrictEqual({
+    _tag: 'MobPathsPlanned',
+    outcomes: [{
+      _tag: 'PathFound',
+      path: [
+        { ...cell(0, 1, 1), action: 'start' },
+        { ...cell(1, 2, 1), action: 'jump' },
+        { ...cell(1, 2, 0), action: 'walk' },
+        { ...cell(2, 3, 0), action: 'jump' },
+        { ...cell(3, 2, 0), action: 'fall' },
+        { ...cell(4, 1, 0), action: 'fall' },
+        { ...cell(4, 1, 1), action: 'walk' },
+      ],
+      expandedNodes: NonNegativeTickCount(10),
+    }],
+    searchesPerformed: NonNegativeTickCount(1),
+    expandedNodes: NonNegativeTickCount(10),
+    nextSearchCursor: NonNegativeTickCount(0),
+  })
+})
+
 it('returns a zero next-search cursor for an empty request batch', () => {
   const result = planMobPathsForTick({
     requests: [],
