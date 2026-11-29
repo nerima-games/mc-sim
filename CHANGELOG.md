@@ -1,5 +1,15 @@
 # @nerima-games/mc-sim
 
+## 0.14.0
+
+### Minor Changes
+
+- Model horizontal movement in water and let the depth_strider level of the worn boots change it. `movementContextAt` now sets `inFluid` while the body overlaps water, so a held jump key adds the mc-physics fluid ascent. Add `SimInputPort.setFeetItem` and `SimFrameState.feetItem`, and `waterMovementEfficiency` in `src/domain/depth-strider.ts`.
+
+- Add creative flight to the physics stage: a double jump toggles it while flight is allowed by running `SimInputPort.setFlightAllowed(true)`, gravity is off while flying, jump and sneak move vertically, and landing ends it. New `SimFrameState.flightAllowed`, `flight` and `jumpTrigger`.
+
+- Let the stage factories run over a `SimFrameState` the caller holds: an optional `state` argument on `makeSimStagesWithPhysics` and `makeControllableSimStagesWithPhysics`, and new `makeSimStagesFor` and `makeSimModuleFor`. A supplied state is validated at construction; a state that is not a record, or whose fields are not the expected Refs and values, is rejected with `SimPhysicsConfigError` with `field: 'state'`.
+
 ## 0.13.0
 
 ### Minor Changes
