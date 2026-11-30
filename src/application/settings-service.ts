@@ -45,14 +45,15 @@
  * preview are the paths that must be checked against this, and
  * `test/settings-service.test.ts` names the failure rather than the feature.
  *
- * `changes` streams a fresh `Settings` value on every successful mutation
- * (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). It is a bounded,
- * `replay: 0` PubSub, so a subscriber sees only values emitted after it
- * subscribes: read `snapshot` for current state, then subscribe for changes.
- * Publishing backpressures when a subscriber's queue is full, matching
- * `DomainEventBus`.
+ * `changes` streams the current `Settings` value first, then a fresh value on
+ * every successful mutation (`update`, `rebindKey`, `unbindKey`, `restore`,
+ * `reset`). It is a sliding, `replay: 0` PubSub; the subscription reads the
+ * current value and registers the subscription under the same one-permit gate
+ * that serialises mutations, so a subscriber sees the value at subscribe time
+ * followed by later changes with no gap. Publishing never blocks; a full
+ * subscriber drops its oldest entry.
  */
-import { Brand, Context, Deferred, Effect, Layer, PubSub, Ref, Result, Schema, SchemaIssue, Stream } from 'effect'
+import { Brand, Context, Effect, Layer, PubSub, Ref, Result, Schema, SchemaIssue, Semaphore, Stream } from 'effect'
 import { applySettings, decodeSettings, rebindKey, unbindKey } from '../domain/settings.js'
 import { DEFAULT_SETTINGS, type Settings } from '../domain/settings.js'
 import { InputAction, KeyCode } from '@nerima-games/mc-kernel'
@@ -61,11 +62,11 @@ export type SettingsServiceApi = {
   /** Every held value. Read on the frame a consumer wants to act on them. */
   readonly snapshot: Effect.Effect<Settings>
   /**
-   * A fresh `Settings` value for each successful mutation (`update`,
-   * `rebindKey`, `unbindKey`, `restore`, `reset`). `replay: 0`: a subscriber
-   * sees only values emitted after it subscribes, so read `snapshot` first for
-   * the current state. Publishing backpressures when a subscriber's queue is
-   * full, matching `DomainEventBus`.
+   * The current `Settings` value followed by a fresh value for each successful
+   * mutation (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). The first
+   * element is the value at subscribe time, read atomically with the
+   * subscription, so there is no gap between them. Publishing never blocks: a
+   * full subscriber drops its oldest entry.
    */
   readonly changes: Stream.Stream<Settings>
   /** Validate a candidate without installing it, for coordinator commits. */
@@ -109,20 +110,11 @@ const invalidKeyString = (value: unknown): Brand.BrandError =>
   new Brand.BrandError(new SchemaIssue.InvalidType(Schema.String.ast, value))
 
 /**
- * Per-subscriber buffer for `changes`. Settings mutations are user-paced, so a
- * power-of-two bound lets a slow consumer fall behind without unbounded growth;
- * publishing awaits space, matching `DomainEventBus`.
+ * Per-subscriber buffer for `changes`. The queue is sliding: a full subscriber
+ * drops its oldest entry, so publishing never blocks. This is safe because
+ * settings are absolute values, so only the latest matters.
  */
 const SETTINGS_CHANGES_CAPACITY = 64
-
-interface GateTicket {
-  readonly signal: Deferred.Deferred<void>
-}
-
-interface GateState {
-  readonly owner: GateTicket | undefined
-  readonly waiters: ReadonlyArray<GateTicket>
-}
 
 /**
  * Assemble the service API around an existing state `Ref` and `PubSub` hub.
@@ -136,98 +128,74 @@ const settingsServiceApi = (
   pubsub: PubSub.PubSub<Settings>,
 ): Effect.Effect<SettingsServiceApi> =>
   Effect.gen(function* () {
-    const gate = yield* Ref.make<GateState>({ owner: undefined, waiters: [] })
-    const releaseTicket = (ticket: GateTicket) =>
-      Effect.gen(function* () {
-        const next = yield* Ref.modify(gate, (gateState) => {
-          if (gateState.owner === ticket) {
-            const [nextOwner, ...waiters] = gateState.waiters
-            return [
-              nextOwner,
-              { owner: nextOwner, waiters } satisfies GateState,
-            ]
-          }
-          return [
-            undefined,
-            {
-              owner: gateState.owner,
-              waiters: gateState.waiters.filter((waiter) => waiter !== ticket),
-            } satisfies GateState,
-          ]
-        })
-        if (next !== undefined) yield* Deferred.succeed(next.signal, undefined)
-      })
-    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const signal = yield* Deferred.make<void>()
-          const ticket: GateTicket = { signal }
-          const acquired = yield* Ref.modify(gate, (gateState) =>
-            gateState.owner === undefined
-              ? [true, { owner: ticket, waiters: gateState.waiters } satisfies GateState]
-              : [false, { owner: gateState.owner, waiters: [...gateState.waiters, ticket] } satisfies GateState],
-          )
-          if (!acquired) {
-            yield* restore(Deferred.await(ticket.signal)).pipe(
-              Effect.onInterrupt(() => releaseTicket(ticket)),
-            )
-          }
-          return yield* restore(effect).pipe(Effect.ensuring(releaseTicket(ticket)))
-        }),
+    const gate = yield* Semaphore.make(1)
+    // One permit serialises mutations with the subscription's read-then-subscribe.
+    // Both are synchronous today; the permit keeps the ordering if one suspends.
+    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => gate.withPermit(effect)
+    const commitAndPublish = (settings: Settings): Effect.Effect<Settings> =>
+      withGate(
+        Ref.set(state, settings).pipe(
+          Effect.andThen(PubSub.publish(pubsub, settings).pipe(Effect.asVoid)),
+          Effect.as(settings),
+        ),
       )
-    const publish = (settings: Settings): Effect.Effect<void> =>
-      withGate(PubSub.publish(pubsub, settings).pipe(Effect.asVoid))
+
+    const mutate = <E>(
+      compute: (current: Settings) => Result.Result<Settings, E>,
+    ): Effect.Effect<Settings, E> =>
+      withGate(
+        Ref.modify(state, (current): readonly [Result.Result<Settings, E>, Settings] => {
+          const result = compute(current)
+          return Result.match(result, {
+            onFailure: (failure) => [Result.fail(failure), current],
+            onSuccess: (settings) => [Result.succeed(settings), settings],
+          })
+        }).pipe(
+          Effect.flatMap((result) =>
+            Result.match(result, {
+              onFailure: (failure) => Effect.fail(failure),
+              onSuccess: (settings) =>
+                PubSub.publish(pubsub, settings).pipe(Effect.asVoid, Effect.as(settings)),
+            }),
+          ),
+        ),
+      )
 
     return {
       snapshot: Ref.get(state),
       changes: Stream.unwrap(
-        withGate(PubSub.subscribe(pubsub).pipe(Effect.map(Stream.fromSubscription))),
+        withGate(
+          Effect.gen(function* () {
+            const current = yield* Ref.get(state)
+            const subscription = yield* PubSub.subscribe(pubsub)
+            return Stream.fromSubscription(subscription).pipe(Stream.prepend([current]))
+          }),
+        ),
       ),
       candidate: (patch) =>
         Ref.get(state).pipe(
           Effect.flatMap((current) => Effect.fromResult(applySettings(current, patch))),
         ),
-      update: (patch) =>
-        Ref.modify(state, (current): readonly [Result.Result<Settings, Schema.SchemaError>, Settings] => {
-          const next = applySettings(current, patch)
-          return Result.match(next, {
-            onFailure: (failure) => [Result.fail(failure), current],
-            onSuccess: (settings) => [Result.succeed(settings), settings],
-          })
-        }).pipe(Effect.flatMap(Effect.fromResult), Effect.tap(publish)),
+      update: (patch) => mutate((current) => applySettings(current, patch)),
       rebindKey: (action, code) =>
         Effect.gen(function* () {
           if (typeof action !== 'string') return yield* Effect.fail(invalidKeyString(action))
           const inputAction = yield* Effect.fromResult(InputAction.result(action))
           if (typeof code !== 'string') return yield* Effect.fail(invalidKeyString(code))
           const keyCode = yield* Effect.fromResult(KeyCode.result(code))
-          const result = yield* Ref.modify(state, (current): readonly [Result.Result<Settings, Brand.BrandError | Schema.SchemaError>, Settings] => {
-            const next = rebindKey(current, inputAction, keyCode)
-            return Result.match(next, {
-              onFailure: (failure) => [Result.fail(failure), current],
-              onSuccess: (settings) => [Result.succeed(settings), settings],
-            })
-          })
-          yield* publish(yield* Effect.fromResult(result))
+          yield* mutate((current) => rebindKey(current, inputAction, keyCode))
         }),
       unbindKey: (action) =>
         Effect.gen(function* () {
           if (typeof action !== 'string') return yield* Effect.fail(invalidKeyString(action))
           const inputAction = yield* Effect.fromResult(InputAction.result(action))
-          const result = yield* Ref.modify(state, (current): readonly [Result.Result<Settings, Brand.BrandError | Schema.SchemaError>, Settings] => {
-            const next = unbindKey(current, inputAction)
-            return Result.match(next, {
-              onFailure: (failure) => [Result.fail(failure), current],
-              onSuccess: (settings) => [Result.succeed(settings), settings],
-            })
-          })
-          yield* publish(yield* Effect.fromResult(result))
+          yield* mutate((current) => unbindKey(current, inputAction))
         }),
       restore: (next) =>
         Effect.flatMap(Effect.fromResult(decodeSettings(next)), (settings) =>
-          Ref.set(state, settings).pipe(Effect.andThen(publish(settings))),
+          commitAndPublish(settings).pipe(Effect.asVoid),
         ),
-      reset: Ref.set(state, DEFAULT_SETTINGS).pipe(Effect.andThen(publish(DEFAULT_SETTINGS))),
+      reset: commitAndPublish(DEFAULT_SETTINGS).pipe(Effect.asVoid),
     }
   })
 
@@ -243,7 +211,7 @@ export const makeSettingsService = (
   Effect.gen(function* () {
     const initialSettings = yield* Effect.fromResult(decodeSettings(initial))
     const state = yield* Ref.make(initialSettings)
-    const pubsub = yield* PubSub.bounded<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 })
+    const pubsub = yield* PubSub.sliding<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 })
     return yield* settingsServiceApi(state, pubsub)
   })
 
@@ -256,7 +224,7 @@ export const SettingsServiceLayer = (
       const initialSettings = yield* Effect.fromResult(decodeSettings(initial))
       const state = yield* Ref.make(initialSettings)
       const pubsub = yield* Effect.acquireRelease(
-        PubSub.bounded<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 }),
+        PubSub.sliding<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 }),
         (value) => PubSub.shutdown(value),
       )
       return yield* settingsServiceApi(state, pubsub)

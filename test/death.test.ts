@@ -51,6 +51,13 @@ describe('DeathCause constructors', () => {
     expect('killer' in DeathCause.void()).toBe(false)
   })
 
+  it('omits killer when no argument is given', () => {
+    expect(DeathCause.mob()).toEqual({ _tag: 'Mob' })
+    expect(DeathCause.player()).toEqual({ _tag: 'Player' })
+    expect('killer' in DeathCause.mob()).toBe(false)
+    expect('killer' in DeathCause.player()).toBe(false)
+  })
+
   it('carries a fractional fall height through the Fall tag', () => {
     expect(DeathCause.fall(FallHeight(3.5))).toEqual({ _tag: 'Fall', height: 3.5 })
   })
@@ -69,6 +76,12 @@ describe('DeathCauseSchema', () => {
     roundTrip(DeathCause.void())
   })
 
+  it('round-trips killer-less Mob and Player variants', () => {
+    roundTrip(DeathCause.mob())
+    roundTrip(DeathCause.player())
+    expect(Schema.decodeUnknownSync(DeathCauseSchema)({ _tag: 'Mob' })).toEqual({ _tag: 'Mob' })
+  })
+
   it('encodes brands back to the raw wire shape', () => {
     expect(Schema.encodeSync(DeathCauseSchema)(DeathCause.mob(mob))).toEqual({ _tag: 'Mob', killer: 'e:1' })
     expect(Schema.encodeSync(DeathCauseSchema)(DeathCause.player(steve))).toEqual({ _tag: 'Player', killer: 'Steve' })
@@ -76,7 +89,6 @@ describe('DeathCauseSchema', () => {
   })
 
   it('rejects malformed causes', () => {
-    rejects({ _tag: 'Mob' })
     rejects({ _tag: 'Mob', killer: 7 })
     rejects({ _tag: 'Player', killer: '' })
     rejects({ _tag: 'Player', killer: 42 })
@@ -96,7 +108,7 @@ describe('isDeathCause guard', () => {
     expect(isDeathCause(DeathCause.mob(mob))).toBe(true)
     expect(isDeathCause(DeathCause.player(steve))).toBe(true)
     expect(isDeathCause(DeathCause.void())).toBe(true)
-    expect(isDeathCause({ _tag: 'Mob' })).toBe(false)
+    expect(isDeathCause({ _tag: 'Mob' })).toBe(true)
     expect(isDeathCause(null)).toBe(false)
     expect(isDeathCause('fall')).toBe(false)
   })
@@ -135,6 +147,17 @@ describe('dropped-item despawn deadline', () => {
 
   it('computes the deadline tick from the death tick', () => {
     expect(droppedItemDespawnDeadline(SimulationTick(100))).toBe(6100)
+  })
+
+  it('clamps the deadline at Number.MAX_SAFE_INTEGER', () => {
+    expect(droppedItemDespawnDeadline(SimulationTick(Number.MAX_SAFE_INTEGER - 5999))).toBe(Number.MAX_SAFE_INTEGER)
+    expect(droppedItemDespawnDeadline(SimulationTick(Number.MAX_SAFE_INTEGER))).toBe(Number.MAX_SAFE_INTEGER)
+  })
+
+  it('counts down from a clamped deadline without throwing', () => {
+    expect(
+      droppedItemRemainingTicks(SimulationTick(Number.MAX_SAFE_INTEGER), SimulationTick(Number.MAX_SAFE_INTEGER - 1)),
+    ).toBe(1)
   })
 
   it('counts down to zero and clamps past the deadline', () => {

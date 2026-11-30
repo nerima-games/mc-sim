@@ -1,26 +1,16 @@
 import * as Context from 'effect/Context'
-import * as Deferred from 'effect/Deferred'
 import * as Effect from 'effect/Effect'
 import * as Layer from 'effect/Layer'
 import * as PubSub from 'effect/PubSub'
-import * as Ref from 'effect/Ref'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
+import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
 import type * as Brand from 'effect/Brand'
 import {
   GoalProgressEventSchema,
   type GoalProgressEvent,
 } from '../domain/goal-progress.js'
-
-interface GateTicket {
-  readonly signal: Deferred.Deferred<void>
-}
-
-interface GateState {
-  readonly owner: GateTicket | undefined
-  readonly waiters: ReadonlyArray<GateTicket>
-}
 
 export type GoalProgressSubscriberCapacity = number & Brand.Brand<'GoalProgressSubscriberCapacity'>
 
@@ -54,48 +44,13 @@ export const makeGoalProgressService = (
       capacity,
     )
     const pubsub = yield* Effect.acquireRelease(
-      PubSub.bounded<GoalProgressEvent>({ capacity: validCapacity, replay: 0 }),
+      PubSub.sliding<GoalProgressEvent>({ capacity: validCapacity, replay: 0 }),
       (value) => PubSub.shutdown(value),
     )
-    const gate = yield* Ref.make<GateState>({ owner: undefined, waiters: [] })
-    const releaseTicket = (ticket: GateTicket) =>
-      Effect.gen(function* () {
-        const next = yield* Ref.modify(gate, (state) => {
-          if (state.owner === ticket) {
-            const [nextOwner, ...waiters] = state.waiters
-            return [
-              nextOwner,
-              { owner: nextOwner, waiters } satisfies GateState,
-            ]
-          }
-          return [
-            undefined,
-            {
-              owner: state.owner,
-              waiters: state.waiters.filter((waiter) => waiter !== ticket),
-            } satisfies GateState,
-          ]
-        })
-        if (next !== undefined) yield* Deferred.succeed(next.signal, undefined)
-      })
-    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          const signal = yield* Deferred.make<void>()
-          const ticket: GateTicket = { signal }
-          const acquired = yield* Ref.modify(gate, (state) =>
-            state.owner === undefined
-              ? [true, { owner: ticket, waiters: state.waiters } satisfies GateState]
-              : [false, { owner: state.owner, waiters: [...state.waiters, ticket] } satisfies GateState],
-          )
-          if (!acquired) {
-            yield* restore(Deferred.await(ticket.signal)).pipe(
-              Effect.onInterrupt(() => releaseTicket(ticket)),
-            )
-          }
-          return yield* restore(effect).pipe(Effect.ensuring(releaseTicket(ticket)))
-        }),
-      )
+    const gate = yield* Semaphore.make(1)
+    // One permit serialises publishing with subscription registration. Both are
+    // synchronous today; the permit keeps the ordering if either ever suspends.
+    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => gate.withPermit(effect)
 
     return {
       publish: (event) =>

@@ -1,8 +1,33 @@
 import { AchievementIdSchema } from '@nerima-games/mc-kernel'
-import { Result, Schema } from 'effect'
+import { Brand, Result, Schema } from 'effect'
 import type { DomainEventAchievementId } from '@nerima-games/mc-kernel'
 
 export type StatisticKey = string
+
+export type EndScreenStatisticKey = StatisticKey & Brand.Brand<'EndScreenStatisticKey'>
+export const EndScreenStatisticKey: Brand.Constructor<EndScreenStatisticKey> = Brand.make((value) =>
+  typeof value === 'string' && value.length > 0
+    ? true
+    : `EndScreenStatisticKey must be a non-empty string, received ${String(value)}`,
+)
+
+/**
+ * The four statistics the ending screen shows: play time (seconds), days
+ * (days), blocks mined (count), and deaths (count). The units live in
+ * docs/public-api.md.
+ */
+export const END_SCREEN_STATISTIC_KEYS: Readonly<{
+  playTimeSecs: EndScreenStatisticKey
+  days: EndScreenStatisticKey
+  blocksMined: EndScreenStatisticKey
+  deaths: EndScreenStatisticKey
+}> = Object.freeze({
+  playTimeSecs: EndScreenStatisticKey('endScreen.playTimeSecs'),
+  days: EndScreenStatisticKey('endScreen.days'),
+  blocksMined: EndScreenStatisticKey('endScreen.blocksMined'),
+  deaths: EndScreenStatisticKey('endScreen.deaths'),
+})
+
 export type AchievementId = DomainEventAchievementId
 export type Statistics = Readonly<{
   counters: Readonly<Record<StatisticKey, number>>

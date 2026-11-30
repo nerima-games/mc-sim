@@ -10,8 +10,9 @@
  * - `vitals-model.ts`'s `DamageCause` is a FREE branded string written by
  *   `applyDamage` into `Vitals.lastDamageCause` from the caller's string cause.
  * - THIS `DeathCause` is the typed, discriminated tag mx-ui switches on to pick
- *   a sentence. It carries the attacker (`Mob`/`Player`), the fall height, and
- *   the tag that decides whether a despawn deadline is shown at all.
+ *   a sentence. It carries the attacker (`Mob`/`Player`, possibly unknown), the
+ *   fall height, and the tag that decides whether a despawn deadline is shown
+ *   at all.
  *
  * mx-ui owns the sentence table; this module owns the tag and the expiry math,
  * both pure and clock-free.
@@ -46,8 +47,8 @@ export const FallHeight: Brand.Constructor<FallHeight> = Brand.make((value) =>
 )
 
 export type DeathCause =
-  | Readonly<{ _tag: 'Mob'; killer: EntityId }>
-  | Readonly<{ _tag: 'Player'; killer: PlayerName }>
+  | Readonly<{ _tag: 'Mob'; killer?: EntityId }>
+  | Readonly<{ _tag: 'Player'; killer?: PlayerName }>
   | Readonly<{ _tag: 'Fall'; height: FallHeight }>
   | Readonly<{ _tag: 'Drown' }>
   | Readonly<{ _tag: 'Starve' }>
@@ -64,8 +65,8 @@ const FallHeightSchema: Schema.Codec<FallHeight, number> = Schema.Finite.pipe(
 )
 
 export const DeathCauseSchema: Schema.Codec<DeathCause, unknown> = Schema.Union([
-  Schema.TaggedStruct('Mob', { killer: EntityIdSchema }),
-  Schema.TaggedStruct('Player', { killer: PlayerNameSchema }),
+  Schema.TaggedStruct('Mob', { killer: Schema.optionalKey(EntityIdSchema) }),
+  Schema.TaggedStruct('Player', { killer: Schema.optionalKey(PlayerNameSchema) }),
   Schema.TaggedStruct('Fall', { height: FallHeightSchema }),
   Schema.TaggedStruct('Drown', {}),
   Schema.TaggedStruct('Starve', {}),
@@ -79,8 +80,8 @@ export const isDeathCause = (value: unknown): value is DeathCause =>
   Schema.is(DeathCauseSchema)(value)
 
 export const DeathCause: Readonly<{
-  mob: (killer: EntityId) => DeathCause
-  player: (killer: PlayerName) => DeathCause
+  mob: (killer?: EntityId) => DeathCause
+  player: (killer?: PlayerName) => DeathCause
   fall: (height: FallHeight) => DeathCause
   drown: () => DeathCause
   starve: () => DeathCause
@@ -89,8 +90,8 @@ export const DeathCause: Readonly<{
   explosion: () => DeathCause
   void: () => DeathCause
 }> = {
-  mob: (killer) => ({ _tag: 'Mob', killer }),
-  player: (killer) => ({ _tag: 'Player', killer }),
+  mob: (killer?) => (killer === undefined ? { _tag: 'Mob' } : { _tag: 'Mob', killer }),
+  player: (killer?) => (killer === undefined ? { _tag: 'Player' } : { _tag: 'Player', killer }),
   fall: (height) => ({ _tag: 'Fall', height }),
   drown: () => ({ _tag: 'Drown' }),
   starve: () => ({ _tag: 'Starve' }),
@@ -109,7 +110,9 @@ export const DROPPED_ITEM_DESPAWN_TICKS: NonNegativeTickCountValue = NonNegative
 
 /** The simulation tick at which items dropped on death despawn. */
 export const droppedItemDespawnDeadline = (deathTick: SimulationTickValue): SimulationTickValue =>
-  SimulationTick(deathTick + DROPPED_ITEM_DESPAWN_TICKS)
+  // A death tick within 6000 ticks of Number.MAX_SAFE_INTEGER would otherwise
+  // overflow the safe-integer range, so clamp to the largest representable tick.
+  SimulationTick(Math.min(Number.MAX_SAFE_INTEGER, deathTick + DROPPED_ITEM_DESPAWN_TICKS))
 
 /** Remaining despawn time at `currentTick`, clamped to zero once past the deadline. */
 export const droppedItemRemainingTicks = (
