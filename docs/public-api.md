@@ -796,6 +796,8 @@ With physics configured, `sim:physics` moves the player through mc-physics `appl
 
 `SettingsService.candidate` validates without installing the candidate. `update` and `restore` fail with `SchemaError` and leave the current snapshot unchanged when validation fails. The UI is a separate mx-ui responsibility; this service owns the public settings model and validation contract.
 
+`SettingsService.changes` is a `Stream.Stream<Settings>` of the full value after each successful mutation (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). It is a bounded `replay: 0` stream, so a subscriber sees only values emitted after it subscribes: read `snapshot` for the current state, then subscribe for changes. A failed mutation emits nothing because the snapshot is left unchanged, and publishing backpressures when a subscriber's queue is full (matching `DomainEventBus`).
+
 ### C4/C7 world transaction と block read
 
 `WorldCommitCoordinator.commit` は owner candidate と、任意の `WorldWriteBatch` を一つの commit として
@@ -1401,6 +1403,7 @@ The root barrel exports Effect Schemas for public operation results and their de
 | `application/crop-service` | `CropServiceAdvanceByBoneMealSuccessSchema`, `CropServiceAdvanceSuccessSchema`, `CropServiceCropAtSuccessSchema`, `CropServiceMatureYieldsErrorSchema`, `CropServiceMatureYieldsSuccessSchema`, `CropServiceNoFailureSchema`, `CropServicePlantSuccessSchema`, `CropServiceRemoveSuccessSchema`, `CropServiceResetSuccessSchema`, `CropServiceRestoreSuccessSchema`, `CropServiceSnapshotSuccessSchema`, `CropServiceValidationErrorSchema` |
 | `application/equipment-service` | `EquipmentServiceDamageSuccessSchema`, `EquipmentServiceEquipSuccessSchema`, `EquipmentServiceNoFailureSchema`, `EquipmentServiceResetSuccessSchema`, `EquipmentServiceRestoreSuccessSchema`, `EquipmentServiceSnapshotSuccessSchema`, `EquipmentServiceSwapSuccessSchema`, `EquipmentServiceUnequipSuccessSchema`, `EquipmentServiceValidationErrorSchema` |
 | `application/fishing-service` | `FishingServiceBiteSuccessSchema`, `FishingServiceCastSuccessSchema`, `FishingServiceErrorSchema`, `FishingServiceReelSuccessSchema`, `FishingServiceSnapshotSuccessSchema` |
+| `application/goal-progress-service` | `GoalProgressSubscriberCapacitySchema` |
 | `application/hopper-service` | `HopperCooldownOutcomeSchema`, `HopperCooldownTicksSchema`, `HopperServiceErrorSchema`, `HopperServiceSnapshotSchema`, `HopperTransferOutcomeSchema` |
 | `application/intent-queue` | `IntentQueueEnqueueFailureSchema` |
 | `application/player-service` | `PlayerServiceLookErrorSchema`, `PlayerServiceLookSuccessSchema` |
@@ -1415,10 +1418,12 @@ The root barrel exports Effect Schemas for public operation results and their de
 | `application/vitals-service` | `DamageOutcomeSchema`, `VitalsServiceNoErrorSchema`, `VitalsServiceVoidSchema` |
 | `application/world-commit-coordinator` | `ChunkStoreRevisionSchema`, `WorldCommitCoordinatorErrorSchema`, `WorldCommitCoordinatorSnapshotErrorSchema`, `WorldCommitResultSchema`, `WorldWriteStaleActualRevisionSchema` |
 | `domain/crop` | `CropLocationSchema`, `CropSnapshotSchema`, `CropStateSchema`, `CropTypeSchema`, `CropValidationErrorSchema` |
+| `domain/death` | `DeathCauseSchema` |
 | `domain/entity-types` | `EntityHealthPointsSchema`, `EntityRosterRepairCountSchema`, `EntityRosterSchema`, `EntitySchema`, `EntitySerialExhaustedSchema`, `EntitySerialSchema`, `RosterRepairSchema` |
 | `domain/equipment` | `DamageEquipmentResultSchema`, `DurabilitySchema`, `EquipmentItemFailureSchema`, `EquipmentItemSchema`, `EquipmentSchema`, `EquipmentSlotsSchema`, `EquipmentValidationErrorSchema` |
 | `domain/fishing` | `FishingFailureSchema`, `FishingInvalidLootRollSchema`, `FishingInvalidStateSchema` |
 | `domain/fixed-step` | `FixedStepAccumulatorSchema`, `FixedStepAdvanceSchema`, `FixedStepFailureSchema` |
+| `domain/goal-progress` | `GoalIdSchema`, `GoalProgressCountSchema`, `GoalProgressEventSchema` |
 | `domain/statistics` | `StatisticsRecordFailureSchema`, `StatisticsSchema` |
 | `domain/time-of-day` | `TimeStateSchema` (existing public snapshot Schema) |
 | `domain/vehicle` | `VehiclePositionSchema`, `VehicleSchema`, `VehicleSnapshotSchema`, `VehicleValidationErrorSchema`, `VehicleVelocitySchema` |
@@ -1430,3 +1435,70 @@ The root barrel exports Effect Schemas for public operation results and their de
 Schemas are strict decoders for the represented value. Constructors and snapshot-ingress functions that intentionally migrate older persisted shapes remain separate normalization paths; their retained entry points are listed in `docs/schema-decoder-audit.md`.
 
 Function-valued service objects do not have a useful serializable Schema. Their property tests exercise operations and assert the resulting state, brands, ownership, ordering, and count invariants directly.
+
+## 11. 死因タグと落とした物の期限
+
+S11 死亡画面（UX#9）は、死因を型のあるタグから文へ写し、落とした物が消えるまでの残り時間を出す。
+`domain/death.ts` がそのタグと期限計算を公開する。どちらも純粋で、clock を読まない。
+
+```typescript
+type DeathCause =
+  | Readonly<{ _tag: 'Mob'; killer: EntityId }>        // 敵に倒された。killer = mob の entity id
+  | Readonly<{ _tag: 'Player'; killer: PlayerName }>    // プレイヤーに倒された（マルチ）。killer = 表示名
+  | Readonly<{ _tag: 'Fall'; height: FallHeight }>      // 落下。height = 落下距離（ブロック）
+  | Readonly<{ _tag: 'Drown' }>
+  | Readonly<{ _tag: 'Starve' }>
+  | Readonly<{ _tag: 'Lava' }>
+  | Readonly<{ _tag: 'Fire' }>
+  | Readonly<{ _tag: 'Explosion' }>
+  | Readonly<{ _tag: 'Void' }>
+
+type PlayerName = string & Brand.Brand<'PlayerName'>    // 非空白
+type FallHeight = number & Brand.Brand<'FallHeight'>    // 有限かつ正
+```
+
+`DeathCause` は閉じた直和で、`killer` は攻撃者が分かるとき（`Mob` / `Player`）だけ存在する。`DeathCause`
+（constructor 値）が各 variant の生成関数、`DeathCauseSchema` が厳密な decoder、`isDeathCause` が type
+guard である。mx-ui が文の表を持ち、mx-gameplay が攻撃者と落下距離を知る側でこのタグを作る。mc-sim は
+タグを検証するだけで、どの死因を割り当てるかは決めない（`vitals-service.ts` の「It does not decide
+anything」と同じ境界）。
+
+落とした物は死から `DROPPED_ITEM_DESPAWN_TICKS`（6000 = 20 Hz で 5 分）後に消える。期限は tick であり
+wall-clock ではないため、一時停止中は止まる（`30-screens-interrupt.md` の S11）。
+
+```typescript
+const DROPPED_ITEM_DESPAWN_TICKS: NonNegativeTickCount   // 6000
+const droppedItemDespawnDeadline: (deathTick: SimulationTick) => SimulationTick
+const droppedItemRemainingTicks: (deathTick: SimulationTick, currentTick: SimulationTick) => NonNegativeTickCount
+// remaining は期限を過ぎたら 0 に clamp し、負にならない
+```
+
+`DeathCause` は kernel の閉じた `DamageCause`（`DomainEvent.EntityDied` が運ぶ literal union）とも、
+`vitals-model.ts` の自由な `DamageCause`（セーブ用の branded string）とも別の型であり、どちらも置き換えない。
+
+## 12. 目標の進捗イベント
+
+`mx-gameplay` が目標（`goal.1` などの ID と定義）を所有する。mc-sim は依存の向きが逆なので ID を
+import できず、中立の branded 型で運ぶ。`domain/goal-progress.ts` が値と schema、
+`application/goal-progress-service.ts` が publish / subscribe の Effect サービスを公開する。
+
+```typescript
+type GoalId = string & Brand.Brand<'GoalId'>                            // 非空。メンバは持たない
+type GoalProgressCount = number & Brand.Brand<'GoalProgressCount'>      // 非負の安全整数
+type GoalProgressEvent = Readonly<{
+  readonly _tag: 'GoalProgress'
+  readonly goal: GoalId
+  readonly current: GoalProgressCount
+  readonly total: GoalProgressCount
+}>   // done は current >= total で導出し、保存しない
+
+type GoalProgressServiceApi = {
+  readonly publish: (event: GoalProgressEvent) => Effect.Effect<void, Schema.SchemaError>
+  readonly events: Stream.Stream<GoalProgressEvent>
+}
+```
+
+`GoalProgressServiceLayer(capacity)` は `DomainEventBus` と同じ bounded PubSub（`replay: 0`）と公平 gate
+を持ち、`publish` は `GoalProgressEventSchema` で検証してから配信する。capacity は
+`GoalProgressSubscriberCapacity`（1..65536）の branded 値で、`GoalProgressSubscriberCapacitySchema` が
+検証する。これは kernel の閉じた `DomainEvent` とは別の、mc-sim が中立に名付けるイベント経路である。

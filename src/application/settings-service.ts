@@ -45,14 +45,14 @@
  * preview are the paths that must be checked against this, and
  * `test/settings-service.test.ts` names the failure rather than the feature.
  *
- * There is no `subscribe`. A settings change has to reach mc-render, mc-audio
- * and mx-ui, and a change channel here would be the natural way to do it — which
- * is exactly why it is not here: plan.md §8 names this package's public API the
- * top project risk, a subscription is the most expensive kind of entry to add,
- * and the frame already visits every consumer once. A consumer reads `snapshot`
- * on the frame it cares about.
+ * `changes` streams a fresh `Settings` value on every successful mutation
+ * (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). It is a bounded,
+ * `replay: 0` PubSub, so a subscriber sees only values emitted after it
+ * subscribes: read `snapshot` for current state, then subscribe for changes.
+ * Publishing backpressures when a subscriber's queue is full, matching
+ * `DomainEventBus`.
  */
-import { Brand, Context, Effect, Layer, Ref, Result, Schema, SchemaIssue } from 'effect'
+import { Brand, Context, Deferred, Effect, Layer, PubSub, Ref, Result, Schema, SchemaIssue, Stream } from 'effect'
 import { applySettings, decodeSettings, rebindKey, unbindKey } from '../domain/settings.js'
 import { DEFAULT_SETTINGS, type Settings } from '../domain/settings.js'
 import { InputAction, KeyCode } from '@nerima-games/mc-kernel'
@@ -60,6 +60,14 @@ import { InputAction, KeyCode } from '@nerima-games/mc-kernel'
 export type SettingsServiceApi = {
   /** Every held value. Read on the frame a consumer wants to act on them. */
   readonly snapshot: Effect.Effect<Settings>
+  /**
+   * A fresh `Settings` value for each successful mutation (`update`,
+   * `rebindKey`, `unbindKey`, `restore`, `reset`). `replay: 0`: a subscriber
+   * sees only values emitted after it subscribes, so read `snapshot` first for
+   * the current state. Publishing backpressures when a subscriber's queue is
+   * full, matching `DomainEventBus`.
+   */
+  readonly changes: Stream.Stream<Settings>
   /** Validate a candidate without installing it, for coordinator commits. */
   readonly candidate: (patch: Partial<Settings>) => Effect.Effect<Settings, Schema.SchemaError>
   /**
@@ -101,17 +109,80 @@ const invalidKeyString = (value: unknown): Brand.BrandError =>
   new Brand.BrandError(new SchemaIssue.InvalidType(Schema.String.ast, value))
 
 /**
- * Build a SettingsService over a fresh Ref.
- *
- * `initial` uses the same strict decoder as `restore`: a layer constructed from
- * stored preferences is another entry point for a value mc-sim did not compute.
+ * Per-subscriber buffer for `changes`. Settings mutations are user-paced, so a
+ * power-of-two bound lets a slow consumer fall behind without unbounded growth;
+ * publishing awaits space, matching `DomainEventBus`.
  */
-export const makeSettingsService = (
-  initial: Settings = DEFAULT_SETTINGS,
-): Effect.Effect<SettingsServiceApi, Schema.SchemaError> =>
-  Effect.flatMap(Effect.fromResult(decodeSettings(initial)), (initialSettings) =>
-    Effect.map(Ref.make(initialSettings), (state) => ({
+const SETTINGS_CHANGES_CAPACITY = 64
+
+interface GateTicket {
+  readonly signal: Deferred.Deferred<void>
+}
+
+interface GateState {
+  readonly owner: GateTicket | undefined
+  readonly waiters: ReadonlyArray<GateTicket>
+}
+
+/**
+ * Assemble the service API around an existing state `Ref` and `PubSub` hub.
+ *
+ * Shared by `makeSettingsService` and `SettingsServiceLayer`, which differ only
+ * in how the hub is acquired: the former holds it for the service's lifetime,
+ * the latter scopes it to the layer (see `DomainEventBusLayer`).
+ */
+const settingsServiceApi = (
+  state: Ref.Ref<Settings>,
+  pubsub: PubSub.PubSub<Settings>,
+): Effect.Effect<SettingsServiceApi> =>
+  Effect.gen(function* () {
+    const gate = yield* Ref.make<GateState>({ owner: undefined, waiters: [] })
+    const releaseTicket = (ticket: GateTicket) =>
+      Effect.gen(function* () {
+        const next = yield* Ref.modify(gate, (gateState) => {
+          if (gateState.owner === ticket) {
+            const [nextOwner, ...waiters] = gateState.waiters
+            return [
+              nextOwner,
+              { owner: nextOwner, waiters } satisfies GateState,
+            ]
+          }
+          return [
+            undefined,
+            {
+              owner: gateState.owner,
+              waiters: gateState.waiters.filter((waiter) => waiter !== ticket),
+            } satisfies GateState,
+          ]
+        })
+        if (next !== undefined) yield* Deferred.succeed(next.signal, undefined)
+      })
+    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const signal = yield* Deferred.make<void>()
+          const ticket: GateTicket = { signal }
+          const acquired = yield* Ref.modify(gate, (gateState) =>
+            gateState.owner === undefined
+              ? [true, { owner: ticket, waiters: gateState.waiters } satisfies GateState]
+              : [false, { owner: gateState.owner, waiters: [...gateState.waiters, ticket] } satisfies GateState],
+          )
+          if (!acquired) {
+            yield* restore(Deferred.await(ticket.signal)).pipe(
+              Effect.onInterrupt(() => releaseTicket(ticket)),
+            )
+          }
+          return yield* restore(effect).pipe(Effect.ensuring(releaseTicket(ticket)))
+        }),
+      )
+    const publish = (settings: Settings): Effect.Effect<void> =>
+      withGate(PubSub.publish(pubsub, settings).pipe(Effect.asVoid))
+
+    return {
       snapshot: Ref.get(state),
+      changes: Stream.unwrap(
+        withGate(PubSub.subscribe(pubsub).pipe(Effect.map(Stream.fromSubscription))),
+      ),
       candidate: (patch) =>
         Ref.get(state).pipe(
           Effect.flatMap((current) => Effect.fromResult(applySettings(current, patch))),
@@ -123,7 +194,7 @@ export const makeSettingsService = (
             onFailure: (failure) => [Result.fail(failure), current],
             onSuccess: (settings) => [Result.succeed(settings), settings],
           })
-        }).pipe(Effect.flatMap(Effect.fromResult)),
+        }).pipe(Effect.flatMap(Effect.fromResult), Effect.tap(publish)),
       rebindKey: (action, code) =>
         Effect.gen(function* () {
           if (typeof action !== 'string') return yield* Effect.fail(invalidKeyString(action))
@@ -137,7 +208,7 @@ export const makeSettingsService = (
               onSuccess: (settings) => [Result.succeed(settings), settings],
             })
           })
-          yield* Effect.fromResult(result)
+          yield* publish(yield* Effect.fromResult(result))
         }),
       unbindKey: (action) =>
         Effect.gen(function* () {
@@ -150,14 +221,44 @@ export const makeSettingsService = (
               onSuccess: (settings) => [Result.succeed(settings), settings],
             })
           })
-          yield* Effect.fromResult(result)
+          yield* publish(yield* Effect.fromResult(result))
         }),
       restore: (next) =>
-        Effect.flatMap(Effect.fromResult(decodeSettings(next)), (settings) => Ref.set(state, settings)),
-      reset: Ref.set(state, DEFAULT_SETTINGS),
-    })),
-  )
+        Effect.flatMap(Effect.fromResult(decodeSettings(next)), (settings) =>
+          Ref.set(state, settings).pipe(Effect.andThen(publish(settings))),
+        ),
+      reset: Ref.set(state, DEFAULT_SETTINGS).pipe(Effect.andThen(publish(DEFAULT_SETTINGS))),
+    }
+  })
+
+/**
+ * Build a SettingsService over a fresh Ref.
+ *
+ * `initial` uses the same strict decoder as `restore`: a layer constructed from
+ * stored preferences is another entry point for a value mc-sim did not compute.
+ */
+export const makeSettingsService = (
+  initial: Settings = DEFAULT_SETTINGS,
+): Effect.Effect<SettingsServiceApi, Schema.SchemaError> =>
+  Effect.gen(function* () {
+    const initialSettings = yield* Effect.fromResult(decodeSettings(initial))
+    const state = yield* Ref.make(initialSettings)
+    const pubsub = yield* PubSub.bounded<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 })
+    return yield* settingsServiceApi(state, pubsub)
+  })
 
 export const SettingsServiceLayer = (
   initial: Settings = DEFAULT_SETTINGS,
-): Layer.Layer<SettingsService, Schema.SchemaError> => Layer.effect(SettingsService, makeSettingsService(initial))
+): Layer.Layer<SettingsService, Schema.SchemaError> =>
+  Layer.effect(
+    SettingsService,
+    Effect.gen(function* () {
+      const initialSettings = yield* Effect.fromResult(decodeSettings(initial))
+      const state = yield* Ref.make(initialSettings)
+      const pubsub = yield* Effect.acquireRelease(
+        PubSub.bounded<Settings>({ capacity: SETTINGS_CHANGES_CAPACITY, replay: 0 }),
+        (value) => PubSub.shutdown(value),
+      )
+      return yield* settingsServiceApi(state, pubsub)
+    }),
+  )
