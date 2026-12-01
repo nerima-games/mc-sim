@@ -4,7 +4,6 @@ import * as Layer from 'effect/Layer'
 import * as PubSub from 'effect/PubSub'
 import * as Schema from 'effect/Schema'
 import * as Scope from 'effect/Scope'
-import * as Semaphore from 'effect/Semaphore'
 import * as Stream from 'effect/Stream'
 import type * as Brand from 'effect/Brand'
 import {
@@ -44,25 +43,17 @@ export const makeGoalProgressService = (
       capacity,
     )
     const pubsub = yield* Effect.acquireRelease(
-      PubSub.sliding<GoalProgressEvent>({ capacity: validCapacity, replay: 0 }),
+      PubSub.bounded<GoalProgressEvent>({ capacity: validCapacity, replay: 0 }),
       (value) => PubSub.shutdown(value),
     )
-    const gate = yield* Semaphore.make(1)
-    // One permit serialises publishing with subscription registration. Both are
-    // synchronous today; the permit keeps the ordering if either ever suspends.
-    const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => gate.withPermit(effect)
 
     return {
       publish: (event) =>
         Effect.flatMap(
           Schema.decodeUnknownEffect(GoalProgressEventSchema)(event),
-          (validEvent) => withGate(PubSub.publish(pubsub, validEvent).pipe(Effect.asVoid)),
+          (validEvent) => PubSub.publish(pubsub, validEvent).pipe(Effect.asVoid),
         ),
-      events: Stream.unwrap(
-        withGate(
-          PubSub.subscribe(pubsub).pipe(Effect.map(Stream.fromSubscription)),
-        ),
-      ),
+      events: Stream.fromPubSub(pubsub),
     }
   })
 

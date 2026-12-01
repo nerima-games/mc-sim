@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Cause, Deferred, Effect, Exit, Fiber, Result, Schema, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Result, Schema, Stream } from 'effect'
 import type { GoalProgressEvent } from '../src/domain/goal-progress'
 import {
   GoalId,
@@ -178,7 +178,7 @@ describe('GoalProgressService', () => {
     }),
   )
 
-  it.effect('does not block publishing to a full subscriber and drops the oldest notifications', () =>
+  it.effect('suspends publishing while the subscriber queue is full and resumes in order', () =>
     Effect.gen(function* () {
       const capacity = yield* Schema.decodeUnknownEffect(GoalProgressSubscriberCapacitySchema)(1)
       const events = yield* decodeEvents()
@@ -189,9 +189,9 @@ describe('GoalProgressService', () => {
         const releaseFirst = yield* Deferred.make<void>()
         const consumer = yield* Effect.forkChild(
           bus.events.pipe(
-            Stream.take(2),
+            Stream.take(3),
             Stream.tap((event) =>
-              event.current === 0
+              event.goal === events.start.goal && event.current === events.start.current
                 ? Deferred.succeed(firstRead, undefined).pipe(Effect.andThen(Deferred.await(releaseFirst)))
                 : Effect.void,
             ),
@@ -203,69 +203,26 @@ describe('GoalProgressService', () => {
         yield* bus.publish(events.start)
         yield* Deferred.await(firstRead)
 
-        // The subscriber is blocked on its first event; its single-slot queue is full.
-        yield* bus.publish(events.one)
-        yield* bus.publish(events.two)
-        const pendingDone = yield* Effect.forkChild(bus.publish(events.done))
-        const doneExit = yield* Fiber.await(pendingDone)
-        expect(Exit.isSuccess(doneExit)).toBe(true)
+        // The consumer took the first event and is stopped, so the single slot is free.
+        yield* bus.publish(events.done)
+        // The slot is now full: publishing the next event has to wait.
+        const publishingStarted = yield* Deferred.make<void>()
+        const pendingPublish = yield* Effect.forkChild(
+          Deferred.succeed(publishingStarted, undefined).pipe(Effect.andThen(bus.publish(events.other))),
+        )
+        yield* Deferred.await(publishingStarted)
+        yield* Effect.yieldNow
+        expect(pendingPublish.pollUnsafe()).toBeUndefined()
 
         yield* Deferred.succeed(releaseFirst, undefined)
-        expect(yield* Fiber.join(consumer)).toStrictEqual([events.start, events.done])
-      }).pipe(Effect.provide(GoalProgressServiceLayer(capacity)))
-    }),
-  )
-
-  it.effect('removes an interrupted subscriber and keeps publishing non-blocking', () =>
-    Effect.gen(function* () {
-      const capacity = yield* Schema.decodeUnknownEffect(GoalProgressSubscriberCapacitySchema)(1)
-      const events = yield* decodeEvents()
-
-      yield* Effect.gen(function* () {
-        const bus = yield* GoalProgressService
-        const firstRead = yield* Deferred.make<void>()
-        const releaseFirst = yield* Deferred.make<void>()
-        const consumer = yield* Effect.forkChild(
-          bus.events.pipe(
-            Stream.take(2),
-            Stream.tap((event) =>
-              event.current === 0
-                ? Deferred.succeed(firstRead, undefined).pipe(Effect.andThen(Deferred.await(releaseFirst)))
-                : Effect.void,
-            ),
-            Stream.runCollect,
-          ),
-        )
-
-        yield* Effect.yieldNow
-        yield* bus.publish(events.start)
-        yield* Deferred.await(firstRead)
-        yield* bus.publish(events.one)
-
-        // A second subscriber acquires while the first is full, then is interrupted.
-        const interruptedSubscriber = yield* Effect.forkChild(
-          bus.events.pipe(Stream.take(1), Stream.runCollect),
-        )
-        yield* Effect.yieldNow
-        yield* Fiber.interrupt(interruptedSubscriber)
-        const subscriptionExit = yield* Fiber.await(interruptedSubscriber)
-        expect(Exit.isFailure(subscriptionExit)).toBe(true)
-        if (Exit.isFailure(subscriptionExit)) {
-          expect(Cause.hasInterruptsOnly(subscriptionExit.cause)).toBe(true)
-        }
-
-        // Publishing to the still-full first subscriber resolves without suspending.
-        const pendingPublish = yield* Effect.forkChild(bus.publish(events.two))
         const publishExit = yield* Fiber.await(pendingPublish)
         expect(Exit.isSuccess(publishExit)).toBe(true)
-
-        yield* Deferred.succeed(releaseFirst, undefined)
-        expect(yield* Fiber.join(consumer)).toStrictEqual([events.start, events.two])
+        expect(yield* Fiber.join(consumer)).toStrictEqual([events.start, events.done, events.other])
       }).pipe(Effect.provide(GoalProgressServiceLayer(capacity)))
     }),
   )
 
-  it.effect('delivers subsequent events to a subscriber that acquires while another is full', () =>
+  it.effect('releases a pending publish when a subscriber with a full queue is interrupted', () =>
     Effect.gen(function* () {
       const capacity = yield* Schema.decodeUnknownEffect(GoalProgressSubscriberCapacitySchema)(1)
       const events = yield* decodeEvents()
@@ -278,7 +235,7 @@ describe('GoalProgressService', () => {
           bus.events.pipe(
             Stream.take(2),
             Stream.tap((event) =>
-              event.current === 0
+              event.goal === events.start.goal && event.current === events.start.current
                 ? Deferred.succeed(firstRead, undefined).pipe(Effect.andThen(Deferred.await(releaseFirst)))
                 : Effect.void,
             ),
@@ -289,21 +246,20 @@ describe('GoalProgressService', () => {
         yield* Effect.yieldNow
         yield* bus.publish(events.start)
         yield* Deferred.await(firstRead)
+        // The consumer is stopped and the single slot is now full.
         yield* bus.publish(events.one)
-        yield* bus.publish(events.two)
 
-        // A new subscriber acquires while the original subscriber's queue is full.
-        const nextSubscriber = yield* Effect.forkChild(
-          bus.events.pipe(Stream.take(2), Stream.runCollect),
+        const publishingStarted = yield* Deferred.make<void>()
+        const pendingPublish = yield* Effect.forkChild(
+          Deferred.succeed(publishingStarted, undefined).pipe(Effect.andThen(bus.publish(events.two))),
         )
+        yield* Deferred.await(publishingStarted)
         yield* Effect.yieldNow
+        expect(pendingPublish.pollUnsafe()).toBeUndefined()
 
-        yield* bus.publish(events.done)
-        yield* bus.publish(events.other)
-
-        yield* Deferred.succeed(releaseFirst, undefined)
-        expect(yield* Fiber.join(consumer)).toStrictEqual([events.start, events.other])
-        expect(yield* Fiber.join(nextSubscriber)).toStrictEqual([events.done, events.other])
+        yield* Fiber.interrupt(consumer)
+        const publishExit = yield* Fiber.await(pendingPublish)
+        expect(Exit.isSuccess(publishExit)).toBe(true)
       }).pipe(Effect.provide(GoalProgressServiceLayer(capacity)))
     }),
   )

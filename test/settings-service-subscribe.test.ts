@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Ref, Stream } from 'effect'
+import { Deferred, Effect, Exit, Fiber, Ref, Scheduler, Stream } from 'effect'
 import {
   makeSettingsService,
   SettingsService,
@@ -178,20 +178,46 @@ describe('SettingsService changes subscription', () => {
       const settings = yield* makeSettingsService()
       const before = yield* settings.snapshot
       const seen = yield* Ref.make<ReadonlyArray<Settings>>([])
+      const subscribed = yield* Deferred.make<void>()
+      const settled = yield* Deferred.make<void>()
       yield* Effect.forkChild(
         settings.changes.pipe(
-          Stream.runForEach((value) => Ref.update(seen, (values) => [...values, value])),
+          Stream.tap((value) =>
+            Effect.gen(function* () {
+              yield* Ref.update(seen, (values) => [...values, value])
+              yield* Deferred.succeed(subscribed, undefined)
+              if (value.captionsEnabled === false) yield* Deferred.succeed(settled, undefined)
+            }),
+          ),
+          Stream.runDrain,
         ),
       )
-      yield* Effect.yieldNow
+      yield* Deferred.await(subscribed)
 
-      const updateFiber = yield* Effect.forkChild(settings.update({ audioEnabled: false }))
+      const interruptedValue = yield* settings.candidate({ uiScale: 0.8 })
+      // Yield the update fiber between operations so the test fiber can step it
+      // and interrupt after the state write but before the publish. Three is the
+      // smallest budget that still runs an operation per turn.
+      const updateFiber = yield* settings.update({ uiScale: 0.8 }).pipe(
+        Effect.provideService(Scheduler.MaxOpsBeforeYield, 3),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      // Step until the interrupted value is visible, then interrupt in this turn
+      // (before another yield) so the commit cannot finish first.
+      let applied = false
+      for (let step = 0; step < 10_000 && !applied; step++) {
+        applied = (yield* settings.snapshot).uiScale === interruptedValue.uiScale
+        if (!applied) yield* Effect.yieldNow
+      }
+      expect(applied).toBe(true)
+
       yield* Fiber.interrupt(updateFiber)
-      yield* Fiber.await(updateFiber)
+      expect(Exit.hasInterrupts(yield* Fiber.await(updateFiber))).toBe(true)
 
-      // Settle with a final change so the subscriber has processed every notification.
+      // Settle on a different field so the interrupted value stays distinguishable
+      // from the final change while the subscriber processes every notification.
       const final = yield* settings.update({ captionsEnabled: false })
-      yield* Effect.yieldNow
+      yield* Deferred.await(settled)
 
       const snapshot = yield* settings.snapshot
       const emitted = yield* Ref.get(seen)
@@ -199,6 +225,15 @@ describe('SettingsService changes subscription', () => {
       expect(emitted[0]).toEqual(before)
       expect(emitted[emitted.length - 1]).toEqual(snapshot)
       expect(final).toEqual(snapshot)
+
+      if (snapshot.uiScale === interruptedValue.uiScale) {
+        // The interrupted update was applied, so its own notification (still
+        // carrying the old captions flag) must appear in commit order.
+        expect(emitted).toStrictEqual([before, interruptedValue, final])
+      } else {
+        // It was not applied, so no notification may carry its value.
+        expect(emitted).toStrictEqual([before, final])
+      }
     }),
   )
 

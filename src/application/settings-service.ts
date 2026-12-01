@@ -50,8 +50,10 @@
  * `reset`). It is a sliding, `replay: 0` PubSub; the subscription reads the
  * current value and registers the subscription under the same one-permit gate
  * that serialises mutations, so a subscriber sees the value at subscribe time
- * followed by later changes with no gap. Publishing never blocks; a full
- * subscriber drops its oldest entry.
+ * followed by later changes with no gap. A permitted mutation updates state and
+ * publishes without interruption, so an interrupt either lands before the
+ * update or after the notification; the permit wait stays interruptible.
+ * Publishing never blocks; a full subscriber drops its oldest entry.
  */
 import { Brand, Context, Effect, Layer, PubSub, Ref, Result, Schema, SchemaIssue, Semaphore, Stream } from 'effect'
 import { applySettings, decodeSettings, rebindKey, unbindKey } from '../domain/settings.js'
@@ -112,7 +114,8 @@ const invalidKeyString = (value: unknown): Brand.BrandError =>
 /**
  * Per-subscriber buffer for `changes`. The queue is sliding: a full subscriber
  * drops its oldest entry, so publishing never blocks. This is safe because
- * settings are absolute values, so only the latest matters.
+ * settings are absolute values, so only the latest matters. It also keeps the
+ * uninterruptible commit-and-publish section from waiting on subscribers.
  */
 const SETTINGS_CHANGES_CAPACITY = 64
 
@@ -131,12 +134,16 @@ const settingsServiceApi = (
     const gate = yield* Semaphore.make(1)
     // One permit serialises mutations with the subscription's read-then-subscribe.
     // Both are synchronous today; the permit keeps the ordering if one suspends.
+    // Permit acquisition stays interruptible; the work after it is wrapped in
+    // `Effect.uninterruptible` by `commitAndPublish` and `mutate`.
     const withGate = <A, E, R>(effect: Effect.Effect<A, E, R>) => gate.withPermit(effect)
     const commitAndPublish = (settings: Settings): Effect.Effect<Settings> =>
       withGate(
-        Ref.set(state, settings).pipe(
-          Effect.andThen(PubSub.publish(pubsub, settings).pipe(Effect.asVoid)),
-          Effect.as(settings),
+        Effect.uninterruptible(
+          Ref.set(state, settings).pipe(
+            Effect.andThen(PubSub.publish(pubsub, settings).pipe(Effect.asVoid)),
+            Effect.as(settings),
+          ),
         ),
       )
 
@@ -144,19 +151,21 @@ const settingsServiceApi = (
       compute: (current: Settings) => Result.Result<Settings, E>,
     ): Effect.Effect<Settings, E> =>
       withGate(
-        Ref.modify(state, (current): readonly [Result.Result<Settings, E>, Settings] => {
-          const result = compute(current)
-          return Result.match(result, {
-            onFailure: (failure) => [Result.fail(failure), current],
-            onSuccess: (settings) => [Result.succeed(settings), settings],
-          })
-        }).pipe(
-          Effect.flatMap((result) =>
-            Result.match(result, {
-              onFailure: (failure) => Effect.fail(failure),
-              onSuccess: (settings) =>
-                PubSub.publish(pubsub, settings).pipe(Effect.asVoid, Effect.as(settings)),
-            }),
+        Effect.uninterruptible(
+          Ref.modify(state, (current): readonly [Result.Result<Settings, E>, Settings] => {
+            const result = compute(current)
+            return Result.match(result, {
+              onFailure: (failure) => [Result.fail(failure), current],
+              onSuccess: (settings) => [Result.succeed(settings), settings],
+            })
+          }).pipe(
+            Effect.flatMap((result) =>
+              Result.match(result, {
+                onFailure: (failure) => Effect.fail(failure),
+                onSuccess: (settings) =>
+                  PubSub.publish(pubsub, settings).pipe(Effect.asVoid, Effect.as(settings)),
+              }),
+            ),
           ),
         ),
       )

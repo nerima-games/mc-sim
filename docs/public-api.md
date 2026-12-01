@@ -796,24 +796,7 @@ With physics configured, `sim:physics` moves the player through mc-physics `appl
 
 `SettingsService.candidate` validates without installing the candidate. `update` and `restore` fail with `SchemaError` and leave the current snapshot unchanged when validation fails. The UI is a separate mx-ui responsibility; this service owns the public settings model and validation contract.
 
-`SettingsService.changes` is a `Stream.Stream<Settings>` that emits the current value at subscribe time first, then the full value after each successful mutation (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). The subscription registration and the current-value read happen atomically, so a subscriber never misses an update that lands between reading `snapshot` and subscribing. A failed mutation emits nothing because the snapshot is left unchanged. The stream is sliding: publishing never blocks, and a full subscriber drops its oldest entry (settings are absolute values, so only the latest matters).
-
-### エンディング画面の統計キー
-
-`domain/statistics.ts` が `END_SCREEN_STATISTIC_KEYS` を公開する。エンディング画面（S26 / DoD-4）が
-表示する 4 項目のカウンタキーを 1 つの定数に束ねたもので、値は branded 型 `EndScreenStatisticKey`
-である。
-
-| フィールド | キー | 単位 | 由来 |
-| --- | --- | --- | --- |
-| `playTimeSecs` | `endScreen.playTimeSecs` | 秒 | `TimeService` |
-| `days` | `endScreen.days` | 日 | `TimeService` |
-| `blocksMined` | `endScreen.blocksMined` | 個 | mx-gameplay / host |
-| `deaths` | `endScreen.deaths` | 回 | mx-gameplay / host |
-
-加算（stage での記録）はこの PR では加えない。加算は mx-gameplay / host が行う。`playTimeSecs` と
-`days` は `TimeService` 由来で、世界時計は睡眠などで書き換わる。この 2 項目は wall-clock の経過時間や
-実日数ではなく、シミュレーションの世界時計に基づく。未記録のキーは `counterOf` が 0 を返す。
+`SettingsService.changes` is a `Stream.Stream<Settings>` that emits the current value at subscribe time first, then the full value after each successful mutation (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). The subscription registration and the current-value read happen atomically, so a subscriber never misses an update that lands between reading `snapshot` and subscribing. A failed mutation emits nothing because the snapshot is left unchanged. Once the permit is acquired, the state write and the publish are `Effect.uninterruptible`: an interrupt either stops the update before it is applied or lands after the notification. The wait for the permit is interruptible. The stream is sliding: publishing never blocks, and a full subscriber drops its oldest entry (settings are absolute values, so only the latest matters).
 
 ### C4/C7 world transaction と block read
 
@@ -1435,7 +1418,6 @@ The root barrel exports Effect Schemas for public operation results and their de
 | `application/vitals-service` | `DamageOutcomeSchema`, `VitalsServiceNoErrorSchema`, `VitalsServiceVoidSchema` |
 | `application/world-commit-coordinator` | `ChunkStoreRevisionSchema`, `WorldCommitCoordinatorErrorSchema`, `WorldCommitCoordinatorSnapshotErrorSchema`, `WorldCommitResultSchema`, `WorldWriteStaleActualRevisionSchema` |
 | `domain/crop` | `CropLocationSchema`, `CropSnapshotSchema`, `CropStateSchema`, `CropTypeSchema`, `CropValidationErrorSchema` |
-| `domain/death` | `DeathCauseSchema` |
 | `domain/entity-types` | `EntityHealthPointsSchema`, `EntityRosterRepairCountSchema`, `EntityRosterSchema`, `EntitySchema`, `EntitySerialExhaustedSchema`, `EntitySerialSchema`, `RosterRepairSchema` |
 | `domain/equipment` | `DamageEquipmentResultSchema`, `DurabilitySchema`, `EquipmentItemFailureSchema`, `EquipmentItemSchema`, `EquipmentSchema`, `EquipmentSlotsSchema`, `EquipmentValidationErrorSchema` |
 | `domain/fishing` | `FishingFailureSchema`, `FishingInvalidLootRollSchema`, `FishingInvalidStateSchema` |
@@ -1453,49 +1435,7 @@ Schemas are strict decoders for the represented value. Constructors and snapshot
 
 Function-valued service objects do not have a useful serializable Schema. Their property tests exercise operations and assert the resulting state, brands, ownership, ordering, and count invariants directly.
 
-## 11. 死因タグと落とした物の期限
-
-S11 死亡画面（UX#9）は、死因を型のあるタグから文へ写し、落とした物が消えるまでの残り時間を出す。
-`domain/death.ts` がそのタグと期限計算を公開する。どちらも純粋で、clock を読まない。
-
-```typescript
-type DeathCause =
-  | Readonly<{ _tag: 'Mob'; killer?: EntityId }>        // 敵に倒された。killer = mob の entity id（不明なら省略）
-  | Readonly<{ _tag: 'Player'; killer?: PlayerName }>   // プレイヤーに倒された（マルチ）。killer = 表示名（不明なら省略）
-  | Readonly<{ _tag: 'Fall'; height: FallHeight }>      // 落下。height = 落下距離（ブロック）
-  | Readonly<{ _tag: 'Drown' }>
-  | Readonly<{ _tag: 'Starve' }>
-  | Readonly<{ _tag: 'Lava' }>
-  | Readonly<{ _tag: 'Fire' }>
-  | Readonly<{ _tag: 'Explosion' }>
-  | Readonly<{ _tag: 'Void' }>
-
-type PlayerName = string & Brand.Brand<'PlayerName'>    // 非空白
-type FallHeight = number & Brand.Brand<'FallHeight'>    // 有限かつ正
-```
-
-`DeathCause` は閉じた直和で、`killer?` は攻撃者が分かるとき（`Mob` / `Player`）だけ存在し、不明なら省略する（C-12 は「相手が不明なら原因だけを表示」）。`DeathCause`
-（constructor 値）が各 variant の生成関数、`DeathCauseSchema` が厳密な decoder、`isDeathCause` が type
-guard である。mx-ui が文の表を持ち、mx-gameplay が攻撃者と落下距離を知る側でこのタグを作る。mc-sim は
-タグを検証するだけで、どの死因を割り当てるかは決めない（`vitals-service.ts` の「It does not decide
-anything」と同じ境界）。
-
-落とした物は死から `DROPPED_ITEM_DESPAWN_TICKS`（6000 = 20 Hz で 5 分）後に消える。期限は tick であり
-wall-clock ではないため、一時停止中は止まる（`30-screens-interrupt.md` の S11）。期限は
-`Number.MAX_SAFE_INTEGER` で頭打ちにする。`deathTick + 6000` が safe integer を超える死亡 tick でも、
-期限・残り時間の計算は例外を投げない。
-
-```typescript
-const DROPPED_ITEM_DESPAWN_TICKS: NonNegativeTickCount   // 6000
-const droppedItemDespawnDeadline: (deathTick: SimulationTick) => SimulationTick
-const droppedItemRemainingTicks: (deathTick: SimulationTick, currentTick: SimulationTick) => NonNegativeTickCount
-// remaining は期限を過ぎたら 0 に clamp し、負にならない
-```
-
-`DeathCause` は kernel の閉じた `DamageCause`（`DomainEvent.EntityDied` が運ぶ literal union）とも、
-`vitals-model.ts` の自由な `DamageCause`（セーブ用の branded string）とも別の型であり、どちらも置き換えない。
-
-## 12. 目標の進捗イベント
+## 11. 目標の進捗イベント
 
 `mx-gameplay` が目標（`goal.1` などの ID と定義）を所有する。mc-sim は依存の向きが逆なので ID を
 import できず、中立の branded 型で運ぶ。`domain/goal-progress.ts` が値と schema、
@@ -1517,9 +1457,14 @@ type GoalProgressServiceApi = {
 }
 ```
 
-`GoalProgressServiceLayer(capacity)` は sliding PubSub（`replay: 0`）と gate（`Semaphore` 1 permit）を持ち、`publish` は
-`GoalProgressEventSchema` で検証してから配信する。capacity は `GoalProgressSubscriberCapacity`
-（1..65536）の branded 値で、`GoalProgressSubscriberCapacitySchema` が検証する。購読者の queue が満杯の
-ときは古い通知を捨てて最新を残し、発行は購読者の遅さで止まらない（イベントは絶対値の `current` /
-`total` を持つので、取りこぼしても最新で追いつく）。これは kernel の閉じた `DomainEvent` とは別の、
-mc-sim が中立に名付けるイベント経路である。
+`GoalProgressServiceLayer(capacity)` は `PubSub.bounded({ capacity, replay: 0 })` と
+`Stream.fromPubSub` を使い、`publish` は `GoalProgressEventSchema` で検証してから配信する。capacity は
+`GoalProgressSubscriberCapacity`（1..65536）の branded 値で、`GoalProgressSubscriberCapacitySchema`
+が検証する。PubSub はスコープ終了時に shutdown する。
+
+購読はストリームの実行時に始まり、購読前の履歴は再送しない。登録済みで受信を続ける購読者には、
+投入されたイベントを投入順に届ける。配信対象は PubSub への投入時点で決まる。購読者の queue が満杯の
+ときは `publish` が空きのできるまで待つ。フレーム処理が `publish` を待つ場合、その処理にも購読の
+遅れが及ぶ。`publish` の完了は UI の処理完了を待たない。ホストは最初の発行前に購読を登録し、
+終了時に購読を閉じる。これは kernel の閉じた `DomainEvent` とは別の、mc-sim が中立に名付ける
+イベント経路である。

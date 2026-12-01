@@ -9,8 +9,6 @@ import {
 import {
   counterOf,
   EMPTY_STATISTICS,
-  END_SCREEN_STATISTIC_KEYS,
-  EndScreenStatisticKey,
   isUnlocked,
   isValidStatistics,
   normaliseStatistics,
@@ -86,43 +84,6 @@ describe('counting', () => {
 
       expect(overflow).toMatchObject({ _tag: 'Failure', failure: { _tag: 'StatisticsRecordFailure' } })
       expect(stats.counters['blocks.mined']).toBe(Number.MAX_VALUE)
-    }),
-  )
-})
-
-describe('END_SCREEN_STATISTIC_KEYS', () => {
-  it.effect('names exactly the four ending-screen statistics with branded keys', () =>
-    Effect.sync(() => {
-      expect(Object.isFrozen(END_SCREEN_STATISTIC_KEYS)).toBe(true)
-      expect(Object.keys(END_SCREEN_STATISTIC_KEYS)).toEqual([
-        'playTimeSecs',
-        'days',
-        'blocksMined',
-        'deaths',
-      ])
-      expect(END_SCREEN_STATISTIC_KEYS.playTimeSecs).toBe('endScreen.playTimeSecs')
-      expect(END_SCREEN_STATISTIC_KEYS.days).toBe('endScreen.days')
-      expect(END_SCREEN_STATISTIC_KEYS.blocksMined).toBe('endScreen.blocksMined')
-      expect(END_SCREEN_STATISTIC_KEYS.deaths).toBe('endScreen.deaths')
-      for (const key of Object.values(END_SCREEN_STATISTIC_KEYS)) {
-        expect(EndScreenStatisticKey.is(key)).toBe(true)
-        expect(counterOf(EMPTY_STATISTICS, key)).toBe(0)
-      }
-    }),
-  )
-
-  it.effect('rejects an empty or non-string statistic key instead of branding it', () =>
-    Effect.sync(() => {
-      // Statistics keys arrive from save data, so an empty key must fail here
-      // rather than reach the ending screen as a named statistic.
-      const empty = EndScreenStatisticKey.result('')
-      expect(Result.isFailure(empty)).toBe(true)
-      if (Result.isFailure(empty)) {
-        expect(empty.failure.message).toContain('EndScreenStatisticKey must be a non-empty string')
-      }
-
-      expect(Result.isFailure(EndScreenStatisticKey.result(42 as never))).toBe(true)
-      expect(EndScreenStatisticKey.is('')).toBe(false)
     }),
   )
 })
