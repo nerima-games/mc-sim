@@ -3,6 +3,7 @@ import { Result, Schema } from 'effect'
 import type { DomainEventAchievementId } from '@nerima-games/mc-kernel'
 
 export type StatisticKey = string
+
 export type AchievementId = DomainEventAchievementId
 export type Statistics = Readonly<{
   counters: Readonly<Record<StatisticKey, number>>

@@ -796,6 +796,8 @@ With physics configured, `sim:physics` moves the player through mc-physics `appl
 
 `SettingsService.candidate` validates without installing the candidate. `update` and `restore` fail with `SchemaError` and leave the current snapshot unchanged when validation fails. The UI is a separate mx-ui responsibility; this service owns the public settings model and validation contract.
 
+`SettingsService.changes` is a `Stream.Stream<Settings>` that emits the current value at subscribe time first, then the full value after each successful mutation (`update`, `rebindKey`, `unbindKey`, `restore`, `reset`). The subscription registration and the current-value read happen atomically, so a subscriber never misses an update that lands between reading `snapshot` and subscribing. A failed mutation emits nothing because the snapshot is left unchanged. Once the permit is acquired, the state write and the publish are `Effect.uninterruptible`: an interrupt either stops the update before it is applied or lands after the notification. The wait for the permit is interruptible. The stream is sliding: publishing never blocks, and a full subscriber drops its oldest entry (settings are absolute values, so only the latest matters).
+
 ### C4/C7 world transaction と block read
 
 `WorldCommitCoordinator.commit` は owner candidate と、任意の `WorldWriteBatch` を一つの commit として
@@ -1401,6 +1403,7 @@ The root barrel exports Effect Schemas for public operation results and their de
 | `application/crop-service` | `CropServiceAdvanceByBoneMealSuccessSchema`, `CropServiceAdvanceSuccessSchema`, `CropServiceCropAtSuccessSchema`, `CropServiceMatureYieldsErrorSchema`, `CropServiceMatureYieldsSuccessSchema`, `CropServiceNoFailureSchema`, `CropServicePlantSuccessSchema`, `CropServiceRemoveSuccessSchema`, `CropServiceResetSuccessSchema`, `CropServiceRestoreSuccessSchema`, `CropServiceSnapshotSuccessSchema`, `CropServiceValidationErrorSchema` |
 | `application/equipment-service` | `EquipmentServiceDamageSuccessSchema`, `EquipmentServiceEquipSuccessSchema`, `EquipmentServiceNoFailureSchema`, `EquipmentServiceResetSuccessSchema`, `EquipmentServiceRestoreSuccessSchema`, `EquipmentServiceSnapshotSuccessSchema`, `EquipmentServiceSwapSuccessSchema`, `EquipmentServiceUnequipSuccessSchema`, `EquipmentServiceValidationErrorSchema` |
 | `application/fishing-service` | `FishingServiceBiteSuccessSchema`, `FishingServiceCastSuccessSchema`, `FishingServiceErrorSchema`, `FishingServiceReelSuccessSchema`, `FishingServiceSnapshotSuccessSchema` |
+| `application/goal-progress-service` | `GoalProgressSubscriberCapacitySchema` |
 | `application/hopper-service` | `HopperCooldownOutcomeSchema`, `HopperCooldownTicksSchema`, `HopperServiceErrorSchema`, `HopperServiceSnapshotSchema`, `HopperTransferOutcomeSchema` |
 | `application/intent-queue` | `IntentQueueEnqueueFailureSchema` |
 | `application/player-service` | `PlayerServiceLookErrorSchema`, `PlayerServiceLookSuccessSchema` |
@@ -1419,6 +1422,7 @@ The root barrel exports Effect Schemas for public operation results and their de
 | `domain/equipment` | `DamageEquipmentResultSchema`, `DurabilitySchema`, `EquipmentItemFailureSchema`, `EquipmentItemSchema`, `EquipmentSchema`, `EquipmentSlotsSchema`, `EquipmentValidationErrorSchema` |
 | `domain/fishing` | `FishingFailureSchema`, `FishingInvalidLootRollSchema`, `FishingInvalidStateSchema` |
 | `domain/fixed-step` | `FixedStepAccumulatorSchema`, `FixedStepAdvanceSchema`, `FixedStepFailureSchema` |
+| `domain/goal-progress` | `GoalIdSchema`, `GoalProgressCountSchema`, `GoalProgressEventSchema` |
 | `domain/statistics` | `StatisticsRecordFailureSchema`, `StatisticsSchema` |
 | `domain/time-of-day` | `TimeStateSchema` (existing public snapshot Schema) |
 | `domain/vehicle` | `VehiclePositionSchema`, `VehicleSchema`, `VehicleSnapshotSchema`, `VehicleValidationErrorSchema`, `VehicleVelocitySchema` |
@@ -1430,3 +1434,37 @@ The root barrel exports Effect Schemas for public operation results and their de
 Schemas are strict decoders for the represented value. Constructors and snapshot-ingress functions that intentionally migrate older persisted shapes remain separate normalization paths; their retained entry points are listed in `docs/schema-decoder-audit.md`.
 
 Function-valued service objects do not have a useful serializable Schema. Their property tests exercise operations and assert the resulting state, brands, ownership, ordering, and count invariants directly.
+
+## 11. 目標の進捗イベント
+
+`mx-gameplay` が目標（`goal.1` などの ID と定義）を所有する。mc-sim は依存の向きが逆なので ID を
+import できず、中立の branded 型で運ぶ。`domain/goal-progress.ts` が値と schema、
+`application/goal-progress-service.ts` が publish / subscribe の Effect サービスを公開する。
+
+```typescript
+type GoalId = string & Brand.Brand<'GoalId'>                            // 非空。メンバは持たない
+type GoalProgressCount = number & Brand.Brand<'GoalProgressCount'>      // 非負の安全整数
+type GoalProgressEvent = Readonly<{
+  readonly _tag: 'GoalProgress'
+  readonly goal: GoalId
+  readonly current: GoalProgressCount
+  readonly total: GoalProgressCount
+}>   // done は current >= total で導出し、保存しない
+
+type GoalProgressServiceApi = {
+  readonly publish: (event: GoalProgressEvent) => Effect.Effect<void, Schema.SchemaError>
+  readonly events: Stream.Stream<GoalProgressEvent>
+}
+```
+
+`GoalProgressServiceLayer(capacity)` は `PubSub.bounded({ capacity, replay: 0 })` と
+`Stream.fromPubSub` を使い、`publish` は `GoalProgressEventSchema` で検証してから配信する。capacity は
+`GoalProgressSubscriberCapacity`（1..65536）の branded 値で、`GoalProgressSubscriberCapacitySchema`
+が検証する。PubSub はスコープ終了時に shutdown する。
+
+購読はストリームの実行時に始まり、購読前の履歴は再送しない。登録済みで受信を続ける購読者には、
+投入されたイベントを投入順に届ける。配信対象は PubSub への投入時点で決まる。購読者の queue が満杯の
+ときは `publish` が空きのできるまで待つ。フレーム処理が `publish` を待つ場合、その処理にも購読の
+遅れが及ぶ。`publish` の完了は UI の処理完了を待たない。ホストは最初の発行前に購読を登録し、
+終了時に購読を閉じる。これは kernel の閉じた `DomainEvent` とは別の、mc-sim が中立に名付ける
+イベント経路である。
