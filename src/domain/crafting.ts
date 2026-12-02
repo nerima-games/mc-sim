@@ -38,6 +38,7 @@ import {
   matchRecipeWithAssignments,
   type CraftGrid,
   type RecipeId,
+  type RecipeMatchContext,
   type RecipeIngredientAssignment,
   type RecipeTable,
 } from './recipe.js'
@@ -122,8 +123,9 @@ export const craftFromGrid = (
   inventory: Inventory,
   table: RecipeTable,
   grid: CraftGrid,
+  context?: RecipeMatchContext,
 ): Result.Result<CraftOutcome, CraftFailure> => {
-  const match = matchRecipeWithAssignments(table, grid)
+  const match = matchRecipeWithAssignments(table, grid, context)
   if (match._tag === 'NoMatch') {
     return Result.succeed({ inventory, result: { _tag: 'NoMatch' } })
   }

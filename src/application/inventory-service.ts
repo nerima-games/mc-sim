@@ -343,7 +343,7 @@ export type InventoryServiceApi = {
    * is deliberately the SAME answer `craft` computes, from the same table, so
    * the output square cannot promise something the click will not deliver.
    */
-  readonly previewCraft: (grid: Recipe.CraftGrid) => Effect.Effect<Recipe.RecipeMatch>
+  readonly previewCraft: (grid: Recipe.CraftGrid, context?: Recipe.RecipeMatchContext) => Effect.Effect<Recipe.RecipeMatch>
   /**
    * Take one craft: charge the ingredients, credit the result.
    *
@@ -357,7 +357,7 @@ export type InventoryServiceApi = {
    * Every failure leaves the inventory byte-identical; see
    * `domain/crafting.ts`.
    */
-  readonly craft: (grid: Recipe.CraftGrid) => Effect.Effect<Craft.CraftResult, Craft.CraftFailure | Storage.PlayerStorageFailure>
+  readonly craft: (grid: Recipe.CraftGrid, context?: Recipe.RecipeMatchContext) => Effect.Effect<Craft.CraftResult, Craft.CraftFailure | Storage.PlayerStorageFailure>
 }
 
 type AnySchema = Schema.Schema<unknown>
@@ -1028,10 +1028,10 @@ export const makeInventoryService = (
       containers: Container.emptyContainerStorage(),
     }),
     recipes: Effect.succeed(recipeTable),
-    previewCraft: (grid) => Effect.sync(() => Recipe.matchRecipe(recipeTable, grid)),
-    craft: (grid) =>
+    previewCraft: (grid, context) => Effect.sync(() => Recipe.matchRecipe(recipeTable, grid, context)),
+    craft: (grid, context) =>
       modifyResult<Craft.CraftResult, Craft.CraftFailure | Storage.PlayerStorageFailure>((current) => {
-        const outcome = Craft.craftFromGrid(current.player.inventory, recipeTable, grid)
+        const outcome = Craft.craftFromGrid(current.player.inventory, recipeTable, grid, context)
         if (Result.isFailure(outcome)) return [Result.fail(outcome.failure), current]
         return stateWithInventory(current, outcome.success.inventory, outcome.success.result)
       }),
