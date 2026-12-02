@@ -26,6 +26,7 @@ import {
   anyOf as anyOfResult,
   exactly as exactlyResult,
   RecipeGridDimension,
+  RecipeStationTag,
   craftGrid as craftGridResult,
   shapelessRecipe as shapelessRecipeResult,
   type CraftGrid,
@@ -153,6 +154,22 @@ describe('ingredientCost', () => {
 })
 
 describe('craftFromGrid', () => {
+  it('passes the station to recipe matching', () => {
+    const before = stocked([['oak_planks', 3], ['stick', 2]])
+    const grid = gridOf('PPP', ' S ', ' S ')
+    const context = { station: RecipeStationTag('crafting_table') }
+
+    expect(craftFromGrid(before, VANILLA_CRAFTING_RECIPES, grid)).toStrictEqual({
+      inventory: before,
+      result: { _tag: 'NoMatch' },
+    })
+    const after = craftFromGrid(before, VANILLA_CRAFTING_RECIPES, grid, context)
+    expect(after.result).toMatchObject({ _tag: 'Crafted', output: { item: 'wooden_pickaxe', count: 1 } })
+    expect(countOf(after.inventory, 'oak_planks')).toBe(0)
+    expect(countOf(after.inventory, 'stick')).toBe(0)
+    expect(countOf(after.inventory, 'wooden_pickaxe')).toBe(1)
+  })
+
   it.effect('charges each assigned ingredient count, aggregated by its matched item', () =>
     Effect.sync(() => {
       const recipe = shapelessRecipe(
@@ -686,6 +703,36 @@ describe('InventoryService.craft', () => {
       // it, and the empty inventory below is the proof that it must not.
       expect(yield* service.snapshot).toStrictEqual(before)
       expect((yield* service.craft(STICK_GRID))._tag).toBe('MissingIngredients')
+    }),
+  )
+
+  it.effect('uses the supplied station for preview and crafting', () =>
+    Effect.gen(function* () {
+      const service = yield* makeInventoryService(stocked([['oak_planks', 5], ['stick', 2]]))
+      const grid = gridOf('PPP', ' S ', ' S ')
+      const context = { station: RecipeStationTag('crafting_table') }
+      const before = yield* service.snapshot
+
+      expect(yield* service.previewCraft(grid)).toStrictEqual({ _tag: 'NoMatch' })
+      expect(yield* service.craft(grid)).toStrictEqual({ _tag: 'NoMatch' })
+      expect(yield* service.snapshot).toStrictEqual(before)
+
+      const preview = yield* service.previewCraft(grid, context)
+      expect(preview).toMatchObject({ _tag: 'Match', output: { item: 'wooden_pickaxe', count: 1 } })
+      expect(yield* service.snapshot).toStrictEqual(before)
+      const crafted = yield* service.craft(grid, context)
+      expect(crafted).toMatchObject({ _tag: 'Crafted', output: { item: 'wooden_pickaxe', count: 1 } })
+      if (preview._tag === 'Match' && crafted._tag === 'Crafted') {
+        expect(crafted.recipeId).toBe(preview.recipe.id)
+        expect(crafted.output).toStrictEqual(preview.output)
+      }
+      expect(yield* service.countOf('oak_planks')).toBe(2)
+      expect(yield* service.countOf('stick')).toBe(0)
+      expect(yield* service.countOf('wooden_pickaxe')).toBe(1)
+
+      expect((yield* service.previewCraft(STICK_GRID))._tag).toBe('Match')
+      expect((yield* service.craft(STICK_GRID))._tag).toBe('Crafted')
+      expect(yield* service.countOf('stick')).toBe(4)
     }),
   )
 
