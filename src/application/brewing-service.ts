@@ -58,18 +58,35 @@ export const PotionEffectAmplifierSchema: Schema.Codec<PotionEffectAmplifier, nu
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
 ).pipe(Schema.brand('PotionEffectAmplifier'))
 
-export type PotionEffectApplication = Readonly<{
-  type: 'speed' | 'poison' | 'regeneration'
-  durationSecs: FixedDurationSecs
-  amplifier: PotionEffectAmplifier
-}>
+export type PotionEffectApplication =
+  | Readonly<{
+    type: 'speed' | 'poison' | 'regeneration'
+    durationSecs: FixedDurationSecs
+    amplifier: PotionEffectAmplifier
+  }>
+  | Readonly<{
+    type: 'instant_health'
+    durationSecs: 0
+    amplifier: PotionEffectAmplifier
+  }>
 
-export const PotionEffectApplicationSchema: Schema.Codec<PotionEffectApplication, unknown> = Schema.Struct({
+const PersistentPotionEffectApplicationSchema = Schema.Struct({
   type: Schema.Literals(['speed', 'poison', 'regeneration']),
   durationSecs: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }))
     .pipe(Schema.brand('FixedDurationSecs')),
   amplifier: PotionEffectAmplifierSchema,
 })
+
+const InstantPotionEffectApplicationSchema = Schema.Struct({
+  type: Schema.Literal('instant_health'),
+  durationSecs: Schema.Literal(0),
+  amplifier: PotionEffectAmplifierSchema,
+})
+
+export const PotionEffectApplicationSchema: Schema.Codec<PotionEffectApplication, unknown> = Schema.Union([
+  PersistentPotionEffectApplicationSchema,
+  InstantPotionEffectApplicationSchema,
+])
 
 export type PotionDrinkOutcome =
   | Readonly<{ _tag: 'Consumed'; item: ItemType; effect: PotionEffectApplication }>
@@ -261,13 +278,22 @@ const updateBrewingState = <A>(
 
 const potionEffectFor = (item: ItemType): PotionEffectApplication | undefined => {
   const amplifier = Brand.nominal<PotionEffectAmplifier>()(0)
+  const amplified = Brand.nominal<PotionEffectAmplifier>()(1)
   switch (item) {
     case 'potion_of_swiftness':
       return { type: 'speed', durationSecs: Brand.nominal<FixedDurationSecs>()(180), amplifier }
+    case 'potion_of_swiftness_ii':
+      return { type: 'speed', durationSecs: Brand.nominal<FixedDurationSecs>()(90), amplifier: amplified }
+    case 'potion_of_swiftness_long':
+      return { type: 'speed', durationSecs: Brand.nominal<FixedDurationSecs>()(480), amplifier }
     case 'potion_of_poison':
       return { type: 'poison', durationSecs: Brand.nominal<FixedDurationSecs>()(45), amplifier }
     case 'potion_of_regeneration':
       return { type: 'regeneration', durationSecs: Brand.nominal<FixedDurationSecs>()(45), amplifier }
+    case 'potion_of_healing':
+      return { type: 'instant_health', durationSecs: 0, amplifier }
+    case 'potion_of_healing_ii':
+      return { type: 'instant_health', durationSecs: 0, amplifier: amplified }
     default: return undefined
   }
 }
