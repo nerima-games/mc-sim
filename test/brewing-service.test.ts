@@ -27,9 +27,26 @@ import {
   WorldRevisionConflict,
   type WorldCommitCoordinatorApi,
 } from '../src/application/world-commit-coordinator.js'
-import { BREWING_FUEL_ITEM, BREWING_MAX_FUEL_CHARGES, BREWING_TIME_SECS } from '../src/domain/brewing.js'
+import {
+  BREWING_FUEL_ITEM,
+  BREWING_MAX_FUEL_CHARGES,
+  BREWING_TIME_SECS,
+  VANILLA_BREWING_RECIPES,
+  addBrewingFuel,
+  advanceBrewing,
+  brewingState,
+  setBrewingIngredient,
+  type BrewingRecipe,
+  type BrewingState,
+} from '../src/domain/brewing.js'
 import { itemStack } from '../src/domain/inventory.js'
-import { EntityIdSchema, SimulationTickSchema, WorldIdSchema, WorldRevisionSchema } from '@nerima-games/mc-kernel'
+import {
+  EntityIdSchema,
+  SimulationTickSchema,
+  WorldIdSchema,
+  WorldRevisionSchema,
+  type ItemType,
+} from '@nerima-games/mc-kernel'
 import * as Inventory from '../src/domain/inventory.js'
 import * as PlayerStorage from '../src/domain/player-storage.js'
 
@@ -62,6 +79,37 @@ const withBrewing = <A, E, R>(
   Effect.flatMap(makeBrewingFixture, (fixture) =>
     Effect.provide(run(fixture), Layer.succeed(WorldCommitCoordinator, fixture.coordinator)),
   )
+
+const recipeChainFor = (output: ItemType): ReadonlyArray<BrewingRecipe> => {
+  const chain: BrewingRecipe[] = []
+  let current = output
+  for (;;) {
+    let recipe: BrewingRecipe | undefined
+    for (const candidate of VANILLA_BREWING_RECIPES) {
+      if (candidate.output === current) {
+        recipe = candidate
+        break
+      }
+    }
+    if (recipe === undefined) throw new Error(`no vanilla brewing recipe produces ${current}`)
+    chain.unshift(recipe)
+    if (recipe.input === 'water_bottle') return chain
+    current = recipe.input
+  }
+}
+
+const brewPotion = (output: ItemType): BrewingState => {
+  let state = must(brewingState({
+    bottles: [must(itemStack('water_bottle', 1)), undefined, undefined],
+    fuel: must(itemStack(BREWING_FUEL_ITEM, 1)),
+  }))
+  state = must(addBrewingFuel(state))
+  for (const recipe of recipeChainFor(output)) {
+    state = must(setBrewingIngredient(state, must(itemStack(recipe.ingredient, 1))))
+    state = must(advanceBrewing(state, BREWING_TIME_SECS)).state
+  }
+  return state
+}
 
 const expectRequiredFields = (
   decode: (input: unknown) => unknown,
@@ -351,6 +399,43 @@ describe('BrewingService', () => {
     ),
   )
 
+  it.effect('brews each potion variant, drinks it, and reports its effect', () =>
+    withBrewing(({ brewing, coordinator }) =>
+      Effect.gen(function* () {
+        const expectedRevision = yield* coordinator.revision
+        // Minecraft Java Edition 1.21.4 potions: Swiftness II 1:30, extended
+        // Swiftness 8:00, Healing restores 4 HP, Healing II restores 8 HP.
+        // Sources: https://minecraft.wiki/w/Potion_of_Swiftness,
+        // https://minecraft.wiki/w/Potion_of_Healing.
+        const examples = [
+          { item: 'potion_of_swiftness_ii', effect: { type: 'speed', durationSecs: 90, amplifier: 1 } },
+          { item: 'potion_of_swiftness_long', effect: { type: 'speed', durationSecs: 480, amplifier: 0 } },
+          { item: 'potion_of_healing', effect: { type: 'instant_health', durationSecs: 0, amplifier: 0 } },
+          { item: 'potion_of_healing_ii', effect: { type: 'instant_health', durationSecs: 0, amplifier: 1 } },
+        ] as const
+
+        for (const { item, effect } of examples) {
+          const bottle = brewPotion(item).bottles[0]
+          if (bottle === undefined) throw new Error(`brewing ${item} produced no bottle`)
+          expect(bottle.item).toBe(item)
+          const inventory = must(Inventory.addItem(Inventory.emptyInventory(), bottle.item, 1)).inventory
+          const plan = yield* brewing.planDrinkPotion({
+            world: coordinator.worldId,
+            expectedRevision,
+            expectedDimensions: [],
+            state: PlayerStorage.storageFromInventory(inventory),
+          }, {
+            inventoryOwnerId: potionOwnerId,
+            actor: potionActor,
+            slotIndex: Schema.decodeUnknownSync(PotionDrinkSlotIndexSchema)(0),
+            tick: potionTick,
+          })
+          expect(plan.result).toEqual({ _tag: 'Consumed', item, effect })
+        }
+      }),
+    ),
+  )
+
   it('validates potion schemas as complete, required public values', () => {
     const revision = Schema.decodeUnknownSync(WorldRevisionSchema)(0)
     const emptyInventory = PlayerStorage.emptyPlayerStorage()
@@ -393,6 +478,11 @@ describe('BrewingService', () => {
       'world', 'expectedRevision', 'expectedDimensions', 'state',
     ])
     expectRequiredFields(decode(PotionEffectApplicationSchema), outcome.effect, ['type', 'durationSecs', 'amplifier'])
+    expectRequiredFields(decode(PotionEffectApplicationSchema), {
+      type: 'instant_health', durationSecs: 0, amplifier: 0,
+    }, ['type', 'durationSecs', 'amplifier'])
+    expect(() => decode(PotionEffectApplicationSchema)({ type: 'speed', durationSecs: 0, amplifier: 0 })).toThrow()
+    expect(() => decode(PotionEffectApplicationSchema)({ type: 'instant_health', durationSecs: 1, amplifier: 0 })).toThrow()
     expectRequiredFields(decode(PotionDrinkOutcomeSchema), outcome, ['_tag', 'item', 'effect'])
     expectRequiredFields(decode(PotionDrinkOutcomeSchema), { _tag: 'ConsumedWithoutEffect', item: 'water_bottle' }, [
       '_tag', 'item',
