@@ -1,0 +1,47 @@
+name: Nightly
+
+on:
+  # The status site marks a result older than 48 hours as stale. A schedule
+  # runs on the default branch, so it publishes from refs/heads/main.
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+# A running run is never cancelled, but a run waiting in the same group is
+# replaced by a newer one (docs/ux/55 §3.2 of mc-compose).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  # No measuring job exists yet: mc-sim has no test that measures a progression
+  # target (completion-criteria.md of mc-compose, "Progression targets"), so
+  # this job runs no repository code and publishes an empty `checks` array. The
+  # (mc-sim, nightly) source then reads as a run with no progression results
+  # instead of an absent file. When a 10,000-seed simulation or a bot run is
+  # added, put it in a job before this one, make `status` need it, and write
+  # one check per `progression/*` ID from the outcome of its measuring step.
+  status:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write status checks
+        run: printf '[]\n' > status-checks.json
+
+      # Pinned to a commit, not a mutable tag.
+      - name: Publish status
+        uses: nerima-games/mc-compose/.github/actions/status-publish@cae54a6f4d54f2f2ac30c44508d6259a02f12f28
+        with:
+          workflow: nightly
+          checks-file: status-checks.json
