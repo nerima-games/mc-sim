@@ -28,8 +28,6 @@ jobs:
   ci:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    outputs:
-      verify_outcome: ${{ steps.verify.outcome }}
 
     steps:
       - name: Checkout
@@ -67,7 +65,6 @@ jobs:
         run: nix develop --command pnpm install --frozen-lockfile
 
       - name: Verify
-        id: verify
         run: nix develop --command pnpm verify
 
       - name: Changeset status
@@ -116,31 +113,16 @@ jobs:
         with:
           persist-credentials: false
 
-      # Only ledger rows whose audit status in completion-criteria.md of
-      # mc-compose is `implemented` and that a package test measures directly.
-      # A `partial` row is added once its implementation lands. The verdict is
-      # the ci job's Verify step outcome, not the job's result: an Audit or
-      # Coverage failure leaves the row passed, and a failure in typecheck, lint
-      # or the suite marks it failed.
+      # No ledger row is reported yet. A row is reported only when its audit
+      # status in completion-criteria.md of mc-compose is `implemented`, a
+      # package test measures it directly, and its mc-host-web E2E column in
+      # parity-ledger-plan.md is `N/A`. The rows mc-sim owns that are
+      # `implemented` have an E2E, and the one with `N/A` is `partial`. An empty
+      # array still publishes, so the (mc-sim, ci) source does not read as absent.
+      # When a row qualifies, add a check here and have the ci job output the
+      # outcome of the step that measures it.
       - name: Write status checks
-        env:
-          VERIFY_OUTCOME: ${{ needs.ci.outputs.verify_outcome }}
-        run: |
-          case "${VERIFY_OUTCOME}" in
-            success) verdict=pass; reason="" ;;
-            failure) verdict=fail; reason="pnpm verify（型検査・lint・単体テスト）が失敗した。" ;;
-            *) verdict=unmeasurable; reason="pnpm verify まで到達せず測れなかった。" ;;
-          esac
-          jq -n --arg verdict "${verdict}" --arg reason "${reason}" \
-            --arg measuredAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-            [
-              {id: "ledger/crafting/chest", title: "チェストの保管テスト", file: "test/container-storage.test.ts"}
-            ]
-            | map({
-                id, title, group: "ledger", owner: "mc-sim",
-                verdict: $verdict, evidence: [], testRef: {file}, measuredAt: $measuredAt
-              } + (if $reason == "" then {} else {reason: $reason} end))
-          ' > status-checks.json
+        run: printf '[]\n' > status-checks.json
 
       # Pinned to a commit, not a mutable tag.
       - name: Publish status
