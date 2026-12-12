@@ -147,7 +147,7 @@ jobs:
 
       # Pinned to a commit, not a mutable tag.
       - name: Publish status
-        uses: nerima-games/mc-compose/.github/actions/status-publish@cae54a6f4d54f2f2ac30c44508d6259a02f12f28
+        uses: nerima-games/mc-compose/.github/actions/status-publish@8f6b352d44bb4ed7e08d78e3a2d7327751d7ed8f
         with:
           workflow: ci
           checks-file: status-checks.json
