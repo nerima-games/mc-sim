@@ -51,6 +51,8 @@ jobs:
           public-api-baseline: .ast-grep/public-api-baseline.json
 
   ci:
+    outputs:
+      status_checks: ${{ steps.suite-count.outputs.status_checks }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -98,7 +100,11 @@ jobs:
           fi
 
       - name: Coverage
-        run: nix develop --command pnpm test:coverage
+        run: nix develop --command pnpm test:coverage --reporter=json --outputFile=vitest-report.json
+
+      - name: Count unit test suites
+        id: suite-count
+        run: nix develop --command pnpm exec tsx scripts/suite-count.ts vitest-report.json >> "$GITHUB_OUTPUT"
 
       - name: Verify package boundary
         env:
@@ -143,7 +149,9 @@ jobs:
       # When a row qualifies, add a check here and have the ci job output the
       # outcome of the step that measures it.
       - name: Write status checks
-        run: printf '[]\n' > status-checks.json
+        env:
+          STATUS_CHECKS: ${{ needs.ci.outputs.status_checks }}
+        run: printf '%s\n' "${STATUS_CHECKS:-[]}" > status-checks.json
 
       # Pinned to a commit, not a mutable tag.
       - name: Publish status
