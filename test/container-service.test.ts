@@ -30,6 +30,7 @@ import {
   WorldCommitChunkStoreUnavailable,
   WorldCommitCoordinatorLayer,
 } from '../src/application/world-commit-coordinator.js'
+import { bonusChestStructureId } from '../src/domain/bonus-chest-loot.js'
 import {
   createContainer,
   emptyContainerStorage,
@@ -545,7 +546,7 @@ describe('ContainerStorageService', () => {
 })
 
 describe('ContainerStorageService bonus chest', () => {
-  const structureId = 'bonus-chest:20261213:8:-5'
+  const structureId = must(bonusChestStructureId('bonus-chest:20261213:8:-5'))
 
   it.effect('seeds a chest once and keeps what the player took out', () =>
     Effect.flatMap(makeFixture(), ({ coordinator, service }) =>
@@ -587,19 +588,6 @@ describe('ContainerStorageService bonus chest', () => {
         expect(emptied?.slots.every((slot) => slot === null)).toBe(true)
         expect((yield* service.createBonusChestAt(address, structureId))._tag).toBe('AlreadyExists')
         expect(yield* service.containerSnapshotAt(address)).toStrictEqual(emptied)
-      }),
-    ),
-  )
-
-  it.effect('rejects a structure id that is not a bonus chest without committing', () =>
-    Effect.flatMap(makeFixture(), ({ coordinator, service }) =>
-      Effect.gen(function* () {
-        const revision = yield* coordinator.revision
-        expect(yield* service.createBonusChestAt(addressAt(6), 'village:1:0:0')).toStrictEqual({
-          _tag: 'InvalidBonusChestStructureId',
-        })
-        expect(yield* coordinator.revision).toBe(revision)
-        expect(yield* service.containerSnapshotAt(addressAt(6))).toBeNull()
       }),
     ),
   )

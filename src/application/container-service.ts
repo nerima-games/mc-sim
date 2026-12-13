@@ -10,7 +10,7 @@ import * as Container from '../domain/container-storage.js'
 import * as PlayerStorage from '../domain/player-storage.js'
 import * as Inv from '../domain/inventory.js'
 import * as Eq from '../domain/equipment.js'
-import { rollBonusChestSlots, type BonusChestLootFailure } from '../domain/bonus-chest-loot.js'
+import { rollBonusChestSlots, type BonusChestStructureId } from '../domain/bonus-chest-loot.js'
 import { SchemaErrorSchema } from '../schema-errors.js'
 import { ContainerStoredStackSchema } from './inventory-service.js'
 import {
@@ -225,8 +225,6 @@ export type ContainerStorageMoveRequest = Readonly<{
   count: number
 }>
 
-export type CreateBonusChestResult = Container.CreateContainerResult | BonusChestLootFailure
-
 export type ContainerStorageServiceApi = Readonly<{
   snapshot: Effect.Effect<Container.ContainerStorageSnapshot, ContainerStorageServiceFailure>
   containerSnapshot: (
@@ -243,8 +241,8 @@ export type ContainerStorageServiceApi = Readonly<{
   planCreateBonusChestAt: (
     snapshot: ContainerStoragePlanSnapshot,
     address: BlockAddress,
-    structureId: string,
-  ) => Effect.Effect<WorldCommitPlanFragment<CreateBonusChestResult>, ContainerStorageServiceFailure>
+    structureId: BonusChestStructureId,
+  ) => Effect.Effect<WorldCommitPlanFragment<Container.CreateContainerResult>, ContainerStorageServiceFailure>
   planTransferContainerItem: (
     snapshot: ContainerStoragePlanSnapshot,
     playerSnapshot: PlayerStoragePlanSnapshot,
@@ -265,9 +263,9 @@ export type ContainerStorageServiceApi = Readonly<{
   ) => Effect.Effect<Container.CreateContainerResult, ContainerStorageServiceFailure>
   createBonusChestAt: (
     address: BlockAddress,
-    structureId: string,
+    structureId: BonusChestStructureId,
     options?: ContainerStorageCommitOptions,
-  ) => Effect.Effect<CreateBonusChestResult, ContainerStorageServiceFailure>
+  ) => Effect.Effect<Container.CreateContainerResult, ContainerStorageServiceFailure>
   transferContainerItem: (
     request: ContainerStorageTransferRequest,
     options?: ContainerStorageCommitOptions,
@@ -401,20 +399,7 @@ export const makeContainerStorageService = (): Effect.Effect<
       snapshot,
       address,
       structureId,
-    ) => {
-      const slots = rollBonusChestSlots(structureId)
-      if (Result.isFailure(slots)) {
-        return Effect.succeed({
-          world: snapshot.world,
-          expectedRevision: snapshot.expectedRevision,
-          expectedDimensions: [],
-          changes: [],
-          result: slots.failure,
-          postCommitEvents: [],
-        } satisfies WorldCommitPlanFragment<CreateBonusChestResult>)
-      }
-      return planCreateContainerWith(snapshot, address, 'chest', slots.success)
-    }
+    ) => planCreateContainerWith(snapshot, address, 'chest', rollBonusChestSlots(structureId))
 
     const planTransferContainerItem: ContainerStorageServiceApi['planTransferContainerItem'] = (
       snapshot,

@@ -1,16 +1,16 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Result } from 'effect'
 import { maxStackCountForStack } from '@nerima-games/mc-kernel'
-import { rollBonusChestSlots } from '../src/domain/bonus-chest-loot.js'
+import { bonusChestStructureId, rollBonusChestSlots } from '../src/domain/bonus-chest-loot.js'
 import { CHEST_CONTAINER_CAPACITY, type ContainerSlot } from '../src/domain/container-storage.js'
 import { isDamageableItemType, isValidDurabilityForItem } from '../src/domain/equipment.js'
 
 const idFor = (seed: number, x = 8, z = -5) => `bonus-chest:${String(seed)}:${String(x)}:${String(z)}`
 
 const roll = (structureId: string): ReadonlyArray<ContainerSlot> => {
-  const result = rollBonusChestSlots(structureId)
-  if (Result.isFailure(result)) throw new Error(`roll failed for ${structureId}`)
-  return result.success
+  const id = bonusChestStructureId(structureId)
+  if (Result.isFailure(id)) throw new Error(`invalid structure id ${structureId}`)
+  return rollBonusChestSlots(id.success)
 }
 
 const stacks = (slots: ReadonlyArray<ContainerSlot>) => slots.filter((slot) => slot !== null)
@@ -108,7 +108,7 @@ describe('bonus chest loot', () => {
   it.each(['', 'village:1:0:0', 'bonus-chest:1:0', 'bonus-chest:a:0:0', 'bonus-chest:1:0:0:0', 'xbonus-chest:1:0:0', 'bonus-chest:1:0:0\n'])(
     'rejects the structure id %j',
     (structureId) => {
-      expect(rollBonusChestSlots(structureId)).toStrictEqual(Result.fail({ _tag: 'InvalidBonusChestStructureId' }))
+      expect(Result.isFailure(bonusChestStructureId(structureId))).toBe(true)
     },
   )
 })

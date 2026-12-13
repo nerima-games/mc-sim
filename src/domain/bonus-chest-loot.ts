@@ -1,10 +1,19 @@
-import { Result } from 'effect'
+import { Brand, Result, Schema } from 'effect'
 import type { ItemType } from '@nerima-games/mc-kernel'
 import { CHEST_CONTAINER_CAPACITY, type ContainerSlot } from './container-storage.js'
 import { durabilityForItem } from './equipment.js'
 import { itemStack } from './inventory.js'
 
-export type BonusChestLootFailure = { readonly _tag: 'InvalidBonusChestStructureId' }
+export type BonusChestStructureId = string & Brand.Brand<'BonusChestStructureId'>
+
+/** `bonus-chest:<seed>:<spawnX>:<spawnZ>`, the id mc-worldgen gives a bonus chest plan. */
+export const BonusChestStructureIdSchema: Schema.Codec<BonusChestStructureId, string> = Schema.String.pipe(
+  Schema.check(Schema.isPattern(/^bonus-chest:-?\d+:-?\d+:-?\d+$/)),
+  Schema.brand('BonusChestStructureId'),
+)
+
+export const bonusChestStructureId = (value: unknown): Result.Result<BonusChestStructureId, Schema.SchemaError> =>
+  Schema.decodeUnknownResult(BonusChestStructureIdSchema)(value)
 
 type LootEntry = Readonly<{ item: ItemType; min: number; max: number }>
 
@@ -21,8 +30,6 @@ const BONUS_CHEST_LOOT: ReadonlyArray<LootEntry> = [
   { item: 'bread', min: 1, max: 3 },
   { item: 'cod', min: 1, max: 2 },
 ]
-
-const STRUCTURE_ID_PATTERN = /^bonus-chest:-?\d+:-?\d+:-?\d+$/
 
 const FNV_OFFSET = 0x811c9dc5
 const FNV_PRIME = 0x01000193
@@ -57,10 +64,7 @@ const slotFor = (entry: LootEntry, random: () => number): ContainerSlot => {
  * Rolls the bonus chest contents from the structure id alone. The id carries the world seed and the spawn
  * column, so the same world always rolls the same chest and different worlds or spawn points roll differently.
  */
-export const rollBonusChestSlots = (
-  structureId: string,
-): Result.Result<ReadonlyArray<ContainerSlot>, BonusChestLootFailure> => {
-  if (!STRUCTURE_ID_PATTERN.test(structureId)) return Result.fail({ _tag: 'InvalidBonusChestStructureId' })
+export const rollBonusChestSlots = (structureId: BonusChestStructureId): ReadonlyArray<ContainerSlot> => {
   const random = makeRandom(hashStructureId(structureId))
   const cells: ReadonlyArray<LootEntry | null> = [
     ...BONUS_CHEST_LOOT,
@@ -70,5 +74,5 @@ export const rollBonusChestSlots = (
     .map((cell) => ({ cell, key: random() }))
     .sort((left, right) => left.key - right.key)
     .map(({ cell }) => cell)
-  return Result.succeed(scattered.map((cell) => cell === null ? null : slotFor(cell, random)))
+  return scattered.map((cell) => cell === null ? null : slotFor(cell, random))
 }
