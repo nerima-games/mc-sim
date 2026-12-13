@@ -379,12 +379,14 @@ export const createContainer = (
   storage: ContainerStorage,
   id: ContainerId,
   kind: ContainerKind = 'chest',
+  initialSlots?: ReadonlyArray<ContainerSlot>,
 ): { readonly storage: ContainerStorage; readonly result: CreateContainerResult } => {
   if (!validId(id)) return { storage, result: { _tag: 'InvalidContainerId' } }
   if (!isContainerKind(kind)) return { storage, result: { _tag: 'InvalidContainerKind' } }
   const existing = findContainer(storage, id)
   if (existing !== undefined) return { storage, result: { _tag: 'AlreadyExists', container: existing } }
-  const container = emptyContainer(id, kind)
+  const empty = emptyContainer(id, kind)
+  const container = initialSlots === undefined ? empty : { ...empty, slots: initialSlots }
   return {
     storage: { containers: [...storage.containers, container] },
     result: { _tag: 'Created', container: copyContainer(container) },

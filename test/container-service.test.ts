@@ -543,3 +543,93 @@ describe('ContainerStorageService', () => {
     ),
   )
 })
+
+describe('ContainerStorageService bonus chest', () => {
+  const structureId = 'bonus-chest:20261213:8:-5'
+
+  it.effect('seeds a chest once and keeps what the player took out', () =>
+    Effect.flatMap(makeFixture(), ({ coordinator, service }) =>
+      Effect.gen(function* () {
+        const address = addressAt(6)
+        const created = yield* service.createBonusChestAt(address, structureId)
+        expect(created._tag).toBe('Created')
+        const seeded = yield* service.containerSnapshotAt(address)
+        expect(seeded?.kind).toBe('chest')
+        expect(seeded?.slots.filter((slot) => slot !== null)).toHaveLength(10)
+
+        const revision = yield* coordinator.revision
+        expect((yield* service.createBonusChestAt(address, structureId))._tag).toBe('AlreadyExists')
+        expect(yield* coordinator.revision).toBe(revision)
+        expect(yield* service.containerSnapshotAt(address)).toStrictEqual(seeded)
+
+        const slot = seeded!.slots.findIndex((candidate) => candidate !== null && candidate.count > 1)
+        const extracted = yield* service.extractContainerItem({ address, containerSlot: slot, count: 1 })
+        expect(extracted._tag).toBe('Extracted')
+        const afterTake = yield* service.containerSnapshotAt(address)
+        expect(afterTake?.slots[slot]?.count).toBe(seeded!.slots[slot]!.count - 1)
+
+        expect((yield* service.createBonusChestAt(address, structureId))._tag).toBe('AlreadyExists')
+        expect(yield* service.containerSnapshotAt(address)).toStrictEqual(afterTake)
+      }),
+    ),
+  )
+
+  it.effect('does not refill a chest the player emptied', () =>
+    Effect.flatMap(makeFixture(), ({ service }) =>
+      Effect.gen(function* () {
+        const address = addressAt(6)
+        yield* service.createBonusChestAt(address, structureId)
+        const seeded = yield* service.containerSnapshotAt(address)
+        for (const [containerSlot, slot] of seeded!.slots.entries()) {
+          if (slot !== null) yield* service.extractContainerItem({ address, containerSlot, count: slot.count })
+        }
+        const emptied = yield* service.containerSnapshotAt(address)
+        expect(emptied?.slots.every((slot) => slot === null)).toBe(true)
+        expect((yield* service.createBonusChestAt(address, structureId))._tag).toBe('AlreadyExists')
+        expect(yield* service.containerSnapshotAt(address)).toStrictEqual(emptied)
+      }),
+    ),
+  )
+
+  it.effect('rejects a structure id that is not a bonus chest without committing', () =>
+    Effect.flatMap(makeFixture(), ({ coordinator, service }) =>
+      Effect.gen(function* () {
+        const revision = yield* coordinator.revision
+        expect(yield* service.createBonusChestAt(addressAt(6), 'village:1:0:0')).toStrictEqual({
+          _tag: 'InvalidBonusChestStructureId',
+        })
+        expect(yield* coordinator.revision).toBe(revision)
+        expect(yield* service.containerSnapshotAt(addressAt(6))).toBeNull()
+      }),
+    ),
+  )
+
+  it.effect('keeps the contents through a snapshot encode and decode', () =>
+    Effect.flatMap(makeFixture(), ({ service }) =>
+      Effect.gen(function* () {
+        yield* service.createBonusChestAt(addressAt(6), structureId)
+        const snapshot = yield* service.snapshot
+        const encoded = Schema.encodeSync(ContainerStorageSnapshotSchema)(snapshot)
+        expect(Schema.decodeUnknownSync(ContainerStorageSnapshotSchema)(encoded)).toStrictEqual(snapshot)
+        expect(snapshot.version).toBe(3)
+      }),
+    ),
+  )
+
+  it.effect('plans the seed from a snapshot without committing', () =>
+    Effect.flatMap(makeFixture(), ({ coordinator, service }) =>
+      Effect.gen(function* () {
+        const current = yield* coordinator.snapshot(CONTAINER_STORAGE_REPLICATED_OWNER_ID, ContainerStorageSnapshotSchema)
+        const planned = yield* service.planCreateBonusChestAt({
+          world: current.world,
+          expectedRevision: current.revision,
+          expectedDimensions: [{ dimension: 'overworld', expectedRevision: yield* coordinator.dimensionRevision('overworld') }],
+          state: current.state,
+        }, addressAt(6), structureId)
+        expect(planned.result._tag).toBe('Created')
+        expect(planned.changes).toHaveLength(1)
+        expect(yield* service.containerSnapshotAt(addressAt(6))).toBeNull()
+      }),
+    ),
+  )
+})

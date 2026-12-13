@@ -10,6 +10,7 @@ import * as Container from '../domain/container-storage.js'
 import * as PlayerStorage from '../domain/player-storage.js'
 import * as Inv from '../domain/inventory.js'
 import * as Eq from '../domain/equipment.js'
+import { rollBonusChestSlots, type BonusChestLootFailure } from '../domain/bonus-chest-loot.js'
 import { SchemaErrorSchema } from '../schema-errors.js'
 import { ContainerStoredStackSchema } from './inventory-service.js'
 import {
@@ -224,6 +225,8 @@ export type ContainerStorageMoveRequest = Readonly<{
   count: number
 }>
 
+export type CreateBonusChestResult = Container.CreateContainerResult | BonusChestLootFailure
+
 export type ContainerStorageServiceApi = Readonly<{
   snapshot: Effect.Effect<Container.ContainerStorageSnapshot, ContainerStorageServiceFailure>
   containerSnapshot: (
@@ -237,6 +240,11 @@ export type ContainerStorageServiceApi = Readonly<{
     address: BlockAddress,
     kind?: Container.ContainerKind,
   ) => Effect.Effect<WorldCommitPlanFragment<Container.CreateContainerResult>, ContainerStorageServiceFailure>
+  planCreateBonusChestAt: (
+    snapshot: ContainerStoragePlanSnapshot,
+    address: BlockAddress,
+    structureId: string,
+  ) => Effect.Effect<WorldCommitPlanFragment<CreateBonusChestResult>, ContainerStorageServiceFailure>
   planTransferContainerItem: (
     snapshot: ContainerStoragePlanSnapshot,
     playerSnapshot: PlayerStoragePlanSnapshot,
@@ -255,6 +263,11 @@ export type ContainerStorageServiceApi = Readonly<{
     kind?: Container.ContainerKind,
     options?: ContainerStorageCommitOptions,
   ) => Effect.Effect<Container.CreateContainerResult, ContainerStorageServiceFailure>
+  createBonusChestAt: (
+    address: BlockAddress,
+    structureId: string,
+    options?: ContainerStorageCommitOptions,
+  ) => Effect.Effect<CreateBonusChestResult, ContainerStorageServiceFailure>
   transferContainerItem: (
     request: ContainerStorageTransferRequest,
     options?: ContainerStorageCommitOptions,
@@ -344,38 +357,64 @@ export const makeContainerStorageService = (): Effect.Effect<
       state: snapshot.state,
     })
 
-    const planCreateContainerAt: ContainerStorageServiceApi['planCreateContainerAt'] = (snapshot, address, kind) =>
-      Effect.flatMap(decodeContainerKind(kind), (validKind) =>
-        Effect.gen(function* () {
-          const outcome = Container.createContainer(
-            storageOf(snapshot.state),
-            Container.worldContainerIdAt(address),
-            validKind,
-          )
-          if (outcome.result._tag !== 'Created') {
-            return {
-              world: snapshot.world,
-              expectedRevision: snapshot.expectedRevision,
-              expectedDimensions: [],
-              changes: [],
-              result: outcome.result,
-              postCommitEvents: [],
-            } satisfies WorldCommitPlanFragment<Container.CreateContainerResult>
-          }
-          const expectedDimensions = yield* expectedDimensionsFor([address.dimension], snapshot.expectedDimensions)
+    const planCreateContainerWith = (
+      snapshot: ContainerStoragePlanSnapshot,
+      address: BlockAddress,
+      kind: Container.ContainerKind | undefined,
+      initialSlots?: ReadonlyArray<Container.ContainerSlot>,
+    ): Effect.Effect<WorldCommitPlanFragment<Container.CreateContainerResult>, ContainerStorageServiceFailure> =>
+      Effect.gen(function* () {
+        const outcome = Container.createContainer(
+          storageOf(snapshot.state),
+          Container.worldContainerIdAt(address),
+          kind,
+          initialSlots,
+        )
+        if (outcome.result._tag !== 'Created') {
           return {
             world: snapshot.world,
             expectedRevision: snapshot.expectedRevision,
-            expectedDimensions,
-            changes: [{
-              ownerId: CONTAINER_STORAGE_REPLICATED_OWNER_ID,
-              state: Container.snapshotContainerStorage(outcome.storage),
-            }],
+            expectedDimensions: [],
+            changes: [],
             result: outcome.result,
             postCommitEvents: [],
           } satisfies WorldCommitPlanFragment<Container.CreateContainerResult>
-        }),
-      )
+        }
+        const expectedDimensions = yield* expectedDimensionsFor([address.dimension], snapshot.expectedDimensions)
+        return {
+          world: snapshot.world,
+          expectedRevision: snapshot.expectedRevision,
+          expectedDimensions,
+          changes: [{
+            ownerId: CONTAINER_STORAGE_REPLICATED_OWNER_ID,
+            state: Container.snapshotContainerStorage(outcome.storage),
+          }],
+          result: outcome.result,
+          postCommitEvents: [],
+        } satisfies WorldCommitPlanFragment<Container.CreateContainerResult>
+      })
+
+    const planCreateContainerAt: ContainerStorageServiceApi['planCreateContainerAt'] = (snapshot, address, kind) =>
+      Effect.flatMap(decodeContainerKind(kind), (validKind) => planCreateContainerWith(snapshot, address, validKind))
+
+    const planCreateBonusChestAt: ContainerStorageServiceApi['planCreateBonusChestAt'] = (
+      snapshot,
+      address,
+      structureId,
+    ) => {
+      const slots = rollBonusChestSlots(structureId)
+      if (Result.isFailure(slots)) {
+        return Effect.succeed({
+          world: snapshot.world,
+          expectedRevision: snapshot.expectedRevision,
+          expectedDimensions: [],
+          changes: [],
+          result: slots.failure,
+          postCommitEvents: [],
+        } satisfies WorldCommitPlanFragment<CreateBonusChestResult>)
+      }
+      return planCreateContainerWith(snapshot, address, 'chest', slots.success)
+    }
 
     const planTransferContainerItem: ContainerStorageServiceApi['planTransferContainerItem'] = (
       snapshot,
@@ -543,6 +582,7 @@ export const makeContainerStorageService = (): Effect.Effect<
           Container.findContainer(storageOf(snapshot.state), Container.worldContainerIdAt(address)) ?? null,
         ),
       planCreateContainerAt,
+      planCreateBonusChestAt,
       planTransferContainerItem,
       planExtractContainerItem,
       planMoveContainerItem,
@@ -550,6 +590,17 @@ export const makeContainerStorageService = (): Effect.Effect<
         Effect.flatMap(currentSnapshot(), (current) =>
           Effect.flatMap(planSnapshot(current, [address], options.blockWrite), (snapshot) =>
             Effect.flatMap(planCreateContainerAt(snapshot, address, kind), (fragment) =>
+              Effect.as(
+                commitFragment(fragment, options, current.revision, true, snapshot.expectedDimensions),
+                fragment.result,
+              ),
+            ),
+          ),
+        ),
+      createBonusChestAt: (address, structureId, options = {}) =>
+        Effect.flatMap(currentSnapshot(), (current) =>
+          Effect.flatMap(planSnapshot(current, [address], options.blockWrite), (snapshot) =>
+            Effect.flatMap(planCreateBonusChestAt(snapshot, address, structureId), (fragment) =>
               Effect.as(
                 commitFragment(fragment, options, current.revision, true, snapshot.expectedDimensions),
                 fragment.result,
