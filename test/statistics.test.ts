@@ -44,6 +44,25 @@ describe('event counters', () => {
     yield* statistics.recordTick()
     expect(yield* statistics.summary).toEqual({ playTicks: 24000, days: 1, blocksMined: 0, deaths: 0 })
   }))
+  it.effect('reports distinct mined and death totals in the summary', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    yield* statistics.recordBlockMined()
+    yield* statistics.recordBlockMined()
+    yield* statistics.recordDeath()
+    expect(yield* statistics.summary).toMatchObject({ blocksMined: 2, deaths: 1 })
+  }))
+  it.effect('does not count a block when publishing fails', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    const event = yield* Schema.decodeUnknownEffect(DomainEventSchema)({
+      _tag: 'BlockBroken', tick: 1, actor: 'player-1',
+      address: { dimension: 'overworld', position: { x: 1, y: 64, z: -2 } }, block: 1,
+    })
+    const error = Schema.decodeUnknownResult(Schema.Number)('invalid')
+    if (Result.isSuccess(error)) return yield* Effect.die('expected schema error')
+    const publish = statisticsEventPublisher(statistics, Schema.decodeUnknownSync(EntityIdSchema)('player-1'), () => Effect.fail(error.failure))
+    expect(Result.isFailure(yield* Effect.result(publish(event)))).toBe(true)
+    expect((yield* statistics.summary).blocksMined).toBe(0)
+  }))
   it.effect('counts BlockBroken only for the selected player', () => Effect.gen(function* () {
     const statistics = yield* makeStatisticsService()
     const publish = statisticsEventPublisher(statistics, Schema.decodeUnknownSync(EntityIdSchema)('player-1'), () => Effect.void)
@@ -77,8 +96,13 @@ describe('event counters', () => {
       yield* original.recordBlockMined()
       yield* original.recordDeath()
       const snapshot = yield* statisticsSaveRegistration(original).snapshot
+      const registration = statisticsSaveRegistration(original)
+      expect(registration.id).toBe('statistics')
+      expect(registration.version).toBe(1)
+      const encoded = yield* Schema.encodeUnknownEffect(registration.schema)(snapshot)
+      const decoded = yield* Schema.decodeUnknownEffect(registration.schema)(JSON.parse(JSON.stringify(encoded)))
       const restored = yield* makeStatisticsService()
-      yield* statisticsSaveRegistration(restored).restore(snapshot)
+      yield* statisticsSaveRegistration(restored).restore(decoded)
       expect(yield* restored.counterOf('blocks.mined')).toBe(2)
       expect(yield* restored.counterOf('deaths')).toBe(1)
     }),

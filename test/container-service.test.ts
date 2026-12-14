@@ -12,6 +12,7 @@ import {
   ContainerStorageService,
   ContainerStorageServiceLayer,
   ContainerStorageSnapshotSchema,
+  EnderStorageSnapshotSchema,
   containerStorageOwnerRegistration,
   enderStorageOwnerRegistration,
   encodeEnderStorage,
@@ -134,10 +135,12 @@ describe('ContainerStorageService', () => {
       playerOwnerId, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 0, count: 2,
     })
     expect(moved._tag).toBe('Transferred')
+    const revisionBeforeFailure = yield* coordinator.revision
     const emptyTransfer = yield* service.transferEnderItem({
       playerOwnerId: firstOwner, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 1, count: 1,
     })
     expect(emptyTransfer._tag).toBe('EmptySource')
+    expect(yield* coordinator.revision).toBe(revisionBeforeFailure)
     const saved = yield* service.enderSnapshot(firstOwner)
     expect(saved.slots[0]?.count).toBe(2)
     expect((yield* service.enderSnapshot(secondOwner)).slots[0]).toBeNull()
@@ -149,6 +152,23 @@ describe('ContainerStorageService', () => {
     const restored = yield* makeContainerStorageService().pipe(Effect.provideService(WorldCommitCoordinator, restoredCoordinator))
     expect((yield* restored.enderSnapshot(firstOwner)).slots[0]?.count).toBe(2)
   }))
+  it.effect('allows a shulker item in ender storage', () => Effect.gen(function* () {
+    const coordinator = yield* makeWorldCommitCoordinator({
+      world, owners: [enderStorageOwnerRegistration(playerOwnerId),
+        playerStorageOwnerRegistration(playerOwnerId, playerWithStack('shulker_box', 1))],
+    })
+    const service = yield* makeContainerStorageService().pipe(Effect.provideService(WorldCommitCoordinator, coordinator))
+    const outcome = yield* service.transferEnderItem({
+      playerOwnerId, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 0, count: 1,
+    })
+    expect(outcome._tag).toBe('Transferred')
+    expect((yield* service.enderSnapshot(playerOwnerId)).slots[0]?.item).toBe('shulker_box')
+  }))
+  it('rejects ender snapshots without exactly 27 slots', () => {
+    for (const length of [0, 26, 28])
+      expect(Result.isFailure(Schema.decodeUnknownResult(EnderStorageSnapshotSchema)({ slots: Array.from({ length }, () => null) }))).toBe(true)
+    expect(Result.isSuccess(Schema.decodeUnknownResult(EnderStorageSnapshotSchema)({ slots: Array.from({ length: 27 }, () => null) }))).toBe(true)
+  })
   it.effect('creates address-keyed containers and atomically commits typed storage operations', () =>
     Effect.flatMap(makeFixture(playerWithStack('stone', 5)), ({ coordinator, published, service }) =>
       Effect.gen(function* () {
