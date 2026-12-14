@@ -47,6 +47,18 @@ shape を検証し、旧 shape は Invalid 系の結果として拒否する。
 
 Application services expose `Context.Service` tags and their Layers. Most services use a named class with a fixed API type. `EntityManager` exports the generic `entityManagerTag<S>` and `EntityManagerLayer<S>` because the host owns its behavior payload type; both use the same stable service key.
 
+### エンダー・シュルカー・統計の接続
+
+host はプレイヤーごとに `enderStorageOwnerRegistration` を登録し、
+`encodeEnderStorage` / `decodeEnderStorage` で内容を保存・復元する。
+`ContainerStorageService` の `enderSnapshot` と `transferEnderItem` はプレイヤー別の内容を扱う。
+`planBreakShulkerAt` / `planPlaceShulkerAt` はブロックの破壊・設置と同じ commit に合成できる。
+シュルカーの item 変換には `shulkerItemFromContainer` / `shulkerSlotsFromItem` を使う。
+
+host は同じ `StatisticsService` を `statisticsTickStage`、`statisticsEventPublisher`、
+`makeStatisticsTrackedVitalsService` と `statisticsSaveRegistration` に渡す。
+それぞれ tick、採掘イベント、死亡遷移と保存を接続する。
+
 ## 1. カメラ姿勢 — 最重要
 
 ### 1.1 公開するもの
@@ -1399,6 +1411,7 @@ The root barrel exports Effect Schemas for public operation results and their de
 | --- | --- |
 | `application/autosave` | `AutoSaveScheduleSchema`, `AutoSaveDaemonSchema`, `InvalidAutoSaveIntervalSchema` |
 | `application/bucket-service` | `BucketServiceErrorSchema`, `BucketUseOutcomeSchema` |
+| `application/container-service` | `EnderStorageSnapshotSchema`, `ContainerStorageSnapshotSchema` |
 | `application/core` | `CoreTickRunTickSuccessSchema`, `makeCoreTickErrorSchema` |
 | `application/crop-service` | `CropServiceAdvanceByBoneMealSuccessSchema`, `CropServiceAdvanceSuccessSchema`, `CropServiceCropAtSuccessSchema`, `CropServiceMatureYieldsErrorSchema`, `CropServiceMatureYieldsSuccessSchema`, `CropServiceNoFailureSchema`, `CropServicePlantSuccessSchema`, `CropServiceRemoveSuccessSchema`, `CropServiceResetSuccessSchema`, `CropServiceRestoreSuccessSchema`, `CropServiceSnapshotSuccessSchema`, `CropServiceValidationErrorSchema` |
 | `application/equipment-service` | `EquipmentServiceDamageSuccessSchema`, `EquipmentServiceEquipSuccessSchema`, `EquipmentServiceNoFailureSchema`, `EquipmentServiceResetSuccessSchema`, `EquipmentServiceRestoreSuccessSchema`, `EquipmentServiceSnapshotSuccessSchema`, `EquipmentServiceSwapSuccessSchema`, `EquipmentServiceUnequipSuccessSchema`, `EquipmentServiceValidationErrorSchema` |

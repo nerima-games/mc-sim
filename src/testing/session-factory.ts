@@ -61,7 +61,7 @@ import {
   PLAYER_REPLICATED_OWNER_ID,
   PlayerServiceSnapshotSchema,
 } from '../application/replicated-state.js'
-import { StatisticsService, StatisticsServiceLayer } from '../application/statistics-service.js'
+import { StatisticsService, StatisticsServiceLayer, statisticsSaveRegistration } from '../application/statistics-service.js'
 import { TimeService, TimeServiceLayer } from '../application/time-service.js'
 import {
   WorldCommitCoordinator,
@@ -193,11 +193,6 @@ const INVENTORY_SAVE_SLICE_SCHEMA = Schema.Struct({
   selectedHotbarSlot: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 8 })),
 })
 
-const STATISTICS_SAVE_SLICE_SCHEMA = Schema.Struct({
-  counters: Schema.Record(Schema.String, Schema.Finite),
-  unlocked: Schema.Array(Schema.String),
-})
-
 const PLAYER_INITIAL_STATE = Schema.decodeUnknownSync(PlayerServiceSnapshotSchema)({
   pose: {
     feetPosition: {
@@ -324,14 +319,7 @@ const registrationsFor = (
       }),
     migrations: [],
   },
-  statistics: {
-    id: saveSliceId('statistics'),
-    version: saveVersion(1),
-    schema: STATISTICS_SAVE_SLICE_SCHEMA,
-    snapshot: statistics.snapshot,
-    restore: statistics.restore,
-    migrations: [],
-  },
+  statistics: statisticsSaveRegistration(statistics),
 })
 
 export const disposeOnBuildFailure = (

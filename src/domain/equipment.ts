@@ -198,13 +198,6 @@ const isEquipmentItemShape = (value: unknown): value is EquipmentItem => {
     (value['durability'] === null || isDurability(value['durability']))
 }
 
-export const isEquipmentItem = (value: unknown): value is ValidEquipmentItem => {
-  if (!isEquipmentItemShape(value)) return false
-  const definition = itemDurabilityDefinitionFor(value['item'])
-  return definition !== undefined && isDurability(value['durability']) &&
-    value['durability'].max === definition.maxDurability
-}
-
 export function durabilityForItem(item: DamageableItemType): Durability
 export function durabilityForItem(item: ItemType): Durability | null
 export function durabilityForItem(item: ItemType): Durability | null {
@@ -220,6 +213,20 @@ export const isValidDurabilityForItem = (
 ): value is Durability => {
   const definition = itemDurabilityDefinitionFor(item)
   return definition !== undefined && isDurability(value) && value.max === definition.maxDurability
+}
+
+export const isValidDurabilityForStack = (
+  stack: ItemStack,
+  value: unknown,
+): value is Durability =>
+  isValidDurabilityForItem(stack.item, value) || (
+    isDamageableItemType(stack.item) && isDurability(value) &&
+    stack.components.maxDamage !== undefined && value.max === stack.components.maxDamage
+  )
+
+export const isEquipmentItem = (value: unknown): value is ValidEquipmentItem => {
+  if (!isEquipmentItemShape(value)) return false
+  return isValidDurabilityForStack(value, value.durability)
 }
 
 export function isEquipmentItemForSlot(

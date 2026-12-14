@@ -380,7 +380,7 @@ export const ContainerStoredStackSchema: Schema.Codec<Container.ContainerStoredS
   const durabilityDefinition = Eq.itemDurabilityDefinitionFor(stack.item)
   return durabilityDefinition === undefined
     ? stack.durability === null
-    : Eq.isValidDurabilityForItem(stack.item, stack.durability)
+    : Eq.isValidDurabilityForStack(stack, stack.durability)
 }))
 
 const InventoryCarriedStackSchema: AnySchema = Schema.declare<InventoryCarriedStack>(

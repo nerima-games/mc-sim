@@ -46,11 +46,12 @@ export const validCarried = (carried: unknown): carried is InventoryCarriedSlot 
   const item = carried['item']
   const count = carried['count']
   if (!isItemType(item) || typeof count !== 'number') return false
-  if (!isItemStack({ item, count, components: carried['components'] })) return false
+  const stack = { item, count, components: carried['components'] }
+  if (!isItemStack(stack)) return false
 
   const durability = carried['durability']
   return Eq.isDamageableItemType(item)
-    ? durability === undefined || Eq.isValidDurabilityForItem(item, durability)
+    ? durability === undefined || Eq.isValidDurabilityForStack(stack, durability)
     : durability === undefined
 }
 
@@ -88,7 +89,7 @@ export const carriedAt = (player: Storage.PlayerStorage, index: number): Invento
   const slot = player.inventory.slots[index]
   if (slot === undefined) return undefined
   const durability = player.inventoryDurability[index]
-  return Eq.isDamageableItemType(slot.item) && Eq.isValidDurabilityForItem(slot.item, durability)
+  return Eq.isDamageableItemType(slot.item) && Eq.isValidDurabilityForStack(slot, durability)
     ? {
         ...slot,
         durability: { ...durability },

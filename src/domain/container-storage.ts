@@ -3,6 +3,9 @@ import * as Inv from './inventory.js'
 import { Brand, Result, Schema } from 'effect'
 import {
   BlockAddressSchema,
+  ContainerSlotIndex,
+  ItemDamage,
+  MaxDamage,
   isItemStack,
   isItemType,
   itemStacksCanMerge,
@@ -101,6 +104,7 @@ export type ContainerTransferResult =
   | { readonly _tag: 'EmptySource' }
   | { readonly _tag: 'InsufficientSource'; readonly available: number }
   | { readonly _tag: 'DestinationMismatch' }
+  | { readonly _tag: 'ShulkerNestingForbidden' }
   | { readonly _tag: 'DestinationFull' }
   | { readonly _tag: 'InvalidDirection' }
   | { readonly _tag: 'InvalidSourceStack' }
@@ -116,6 +120,14 @@ export type ContainerTransferOutcome = {
   readonly containerStorage: ContainerStorage
   readonly result: ContainerTransferResult
 }
+
+export type EnderTransferRequest = Omit<ContainerTransferRequest, 'containerId'>
+
+export type EnderTransferOutcome = Readonly<{
+  playerStorage: Player.PlayerStorage
+  slots: ReadonlyArray<ContainerSlot>
+  result: ContainerTransferResult
+}>
 
 export type ContainerExtractRequest = {
   readonly containerId: ContainerId
@@ -159,6 +171,7 @@ export type ContainerMoveResult =
   | { readonly _tag: 'EmptySource' }
   | { readonly _tag: 'InsufficientSource'; readonly available: number }
   | { readonly _tag: 'DestinationMismatch' }
+  | { readonly _tag: 'ShulkerNestingForbidden' }
   | { readonly _tag: 'DestinationFull' }
   | { readonly _tag: 'InvalidSourceStack' }
   | { readonly _tag: 'InvalidDestinationStack' }
@@ -258,7 +271,7 @@ const hasValidStoredStackShape = (value: unknown): value is ContainerStoredStack
 
 const hasValidStoredStackDurability = (stack: ContainerStoredStack): boolean =>
   Eq.isDamageableItemType(stack.item)
-    ? Eq.isValidDurabilityForItem(stack.item, stack.durability)
+    ? Eq.isValidDurabilityForStack(stack, stack.durability)
     : stack.durability === null
 
 const isPlayerStorageEnvelope = (value: unknown): value is Player.PlayerStorage =>
@@ -429,7 +442,7 @@ const validateStoredSlot = (slot: unknown, slotPath: string): SlotValidation => 
   if (Result.isFailure(stack)) return { _tag: 'ItemStackFailure', error: stack.failure }
   const durability = slot['durability']
   if (Eq.isDamageableItemType(slot['item'])) {
-    if (!Eq.isValidDurabilityForItem(slot['item'], durability))
+    if (!Eq.isValidDurabilityForStack(stack.success, durability))
       return {
         _tag: 'Invalid',
         error: invalidError(`${slotPath}.durability`, `${slot['item']} requires its exact durability range`),
@@ -601,6 +614,9 @@ const lookupTransferContainer = (
   return { _tag: 'Valid', container, containerIndex }
 }
 
+const isShulkerNesting = (playerIsSource: boolean, container: Container, source: ContainerStoredStack): boolean =>
+  playerIsSource && container.kind === 'shulker_box' && source.item === 'shulker_box'
+
 export const transferContainerItem = (
   playerStorage: Player.PlayerStorage,
   containerStorage: ContainerStorage,
@@ -625,24 +641,27 @@ export const transferContainerItem = (
   const validated = validateTransferStacks(source, destination, request.count)
   if (validated._tag === 'Invalid') return failure(playerStorage, containerStorage, validated.result)
   const { source: validSource, destination: validDestination } = validated
+  if (isShulkerNesting(playerIsSource, container, validSource))
+    return failure(playerStorage, containerStorage, { _tag: 'ShulkerNestingForbidden' })
 
   const remaining = validSource.count - request.count
   const movedResult = storedWithCount(validSource, (validDestination?.count ?? 0) + request.count)
   if (Result.isFailure(movedResult))
     return failure(playerStorage, containerStorage, { _tag: 'ItemStackFailure', error: movedResult.failure })
   let remainingPlayerStack: Inv.Slot = undefined
-  if (playerIsSource && remaining > 0) {
-    const remainingResult = Inv.itemStack(validSource.item, remaining, { components: validSource.components })
-    if (Result.isFailure(remainingResult))
-      return failure(playerStorage, containerStorage, { _tag: 'ItemStackFailure', error: remainingResult.failure })
-    remainingPlayerStack = remainingResult.success
-  }
   let remainingContainerStack: ContainerSlot = null
-  if (!playerIsSource && remaining > 0) {
-    const remainingResult = storedWithCount(validSource, remaining)
-    if (Result.isFailure(remainingResult))
-      return failure(playerStorage, containerStorage, { _tag: 'ItemStackFailure', error: remainingResult.failure })
-    remainingContainerStack = remainingResult.success
+  if (remaining > 0) {
+    if (playerIsSource) {
+      const remainingResult = Inv.itemStack(validSource.item, remaining, { components: validSource.components })
+      if (Result.isFailure(remainingResult))
+        return failure(playerStorage, containerStorage, { _tag: 'ItemStackFailure', error: remainingResult.failure })
+      remainingPlayerStack = remainingResult.success
+    } else {
+      const remainingResult = storedWithCount(validSource, remaining)
+      if (Result.isFailure(remainingResult))
+        return failure(playerStorage, containerStorage, { _tag: 'ItemStackFailure', error: remainingResult.failure })
+      remainingContainerStack = remainingResult.success
+    }
   }
   let destinationPlayerStack: Inv.Slot = undefined
   if (!playerIsSource) {
@@ -681,6 +700,21 @@ export const transferContainerItem = (
       count: request.count,
       direction: request.direction,
     },
+  }
+}
+
+export const transferEnderItem = (
+  playerStorage: Player.PlayerStorage,
+  slots: ReadonlyArray<ContainerSlot>,
+  request: EnderTransferRequest,
+): EnderTransferOutcome => {
+  const id = 'ender'
+  const storage: ContainerStorage = { containers: [{ id, kind: 'chest', slots }] }
+  const outcome = transferContainerItem(playerStorage, storage, { ...request, containerId: id })
+  return {
+    playerStorage: outcome.playerStorage,
+    slots: outcome.containerStorage.containers.reduce((_, container) => container.slots, slots),
+    result: outcome.result,
   }
 }
 
@@ -807,6 +841,8 @@ export const moveContainerItem = (
   const validated = validateMoveStacks(source, destination, request.count)
   if (validated._tag === 'Invalid') return { storage, result: validated.result }
   const { source: validSource, destination: validDestination } = validated
+  if (destinationContainer.kind === 'shulker_box' && validSource.item === 'shulker_box')
+    return { storage, result: { _tag: 'ShulkerNestingForbidden' } }
 
   const sourceSlots = [...sourceContainer.slots]
   const destinationSlots = sourceIndex === destinationIndex ? sourceSlots : [...destinationContainer.slots]
@@ -861,4 +897,81 @@ export function drainContainer(
     catch: () => ({ _tag: 'InvalidContainerStorage' as const }),
   })
   return Result.isFailure(result) ? result.failure : result.success
+}
+
+export type ShulkerItemFailure = { readonly _tag: 'InvalidShulkerContents' } | Inv.ItemStackFailure
+
+export const shulkerItemFromContainer = (
+  container: Container,
+): Result.Result<Inv.ItemStack, ShulkerItemFailure> => {
+  if (container.kind !== 'shulker_box' || container.slots.length !== CHEST_CONTAINER_CAPACITY)
+    return Result.fail({ _tag: 'InvalidShulkerContents' })
+  const entries: Array<{ slot: ReturnType<typeof ContainerSlotIndex>, item: Inv.ItemStack }> = []
+  for (const [index, stack] of container.slots.entries()) {
+    if (stack === null) continue
+    if (!hasValidStoredStackShape(stack) || !hasValidStoredStackDurability(stack) || stack.item === 'shulker_box')
+      return Result.fail({ _tag: 'InvalidShulkerContents' })
+    const components = stack.durability === null ? stack.components : {
+      ...stack.components,
+      damage: ItemDamage(stack.durability.max - stack.durability.current),
+      maxDamage: MaxDamage(stack.durability.max),
+    }
+    const item = Inv.itemStack(stack.item, stack.count, { components })
+    if (Result.isFailure(item)) return item
+    entries.push({ slot: ContainerSlotIndex(index), item: item.success })
+  }
+  return Result.flatMap(Inv.itemStack('shulker_box', 1), (box) =>
+    Inv.itemStack('shulker_box', 1, { components: { ...box.components, container: entries } }))
+}
+
+export const shulkerSlotsFromItem = (
+  box: Inv.ItemStack,
+): Result.Result<ReadonlyArray<ContainerSlot>, ShulkerItemFailure> => {
+  if (!isItemStack(box) || box.item !== 'shulker_box' || box.count !== 1)
+    return Result.fail({ _tag: 'InvalidShulkerContents' })
+  const slots: Array<ContainerSlot> = Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null)
+  for (const entry of box.components.container ?? []) {
+    if (entry.slot >= slots.length || slots[entry.slot] !== null || entry.item.item === 'shulker_box')
+      return Result.fail({ _tag: 'InvalidShulkerContents' })
+    const stack = entry.item
+    let durability: Eq.Durability | null = null
+    if (Eq.isDamageableItemType(stack.item)) {
+      const max = stack.components.maxDamage
+      const damage = stack.components.damage
+      if (max === undefined || damage === undefined)
+        return Result.fail({ _tag: 'InvalidShulkerContents' })
+      const parsed = Eq.durability(max - damage, max)
+      if (Result.isFailure(parsed))
+        return Result.fail({ _tag: 'InvalidShulkerContents' })
+      durability = parsed.success
+    }
+    slots[entry.slot] = { ...stack, durability }
+  }
+  return Result.succeed(slots)
+}
+
+export type BreakShulkerOutcome = Readonly<{
+  storage: ContainerStorage
+  result: Result.Result<Inv.ItemStack, ShulkerItemFailure>
+}>
+
+export const breakShulker = (storage: ContainerStorage, id: ContainerId): BreakShulkerOutcome => {
+  const container = findContainer(storage, id)
+  if (container === undefined || container.kind !== 'shulker_box')
+    return { storage, result: Result.fail({ _tag: 'InvalidShulkerContents' }) }
+  const item = shulkerItemFromContainer(container)
+  if (Result.isFailure(item)) return { storage, result: item }
+  return { storage: { containers: storage.containers.filter((candidate) => candidate.id !== id) }, result: item }
+}
+
+export type PlaceShulkerOutcome = Readonly<{
+  storage: ContainerStorage
+  result: Result.Result<CreateContainerResult, ShulkerItemFailure>
+}>
+
+export const placeShulker = (storage: ContainerStorage, id: ContainerId, item: Inv.ItemStack): PlaceShulkerOutcome => {
+  const slots = shulkerSlotsFromItem(item)
+  if (Result.isFailure(slots)) return { storage, result: Result.fail(slots.failure) }
+  const outcome = createContainer(storage, id, 'shulker_box', slots.success)
+  return { storage: outcome.storage, result: Result.succeed(outcome.result) }
 }
