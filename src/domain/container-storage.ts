@@ -711,12 +711,9 @@ export const transferEnderItem = (
   const id = 'ender'
   const storage: ContainerStorage = { containers: [{ id, kind: 'chest', slots }] }
   const outcome = transferContainerItem(playerStorage, storage, { ...request, containerId: id })
-  const updated = outcome.containerStorage.containers[0]
-  if (outcome.result._tag === 'Transferred' && updated === undefined)
-    return { playerStorage, slots, result: { _tag: 'InvalidContainerStorage' } }
   return {
     playerStorage: outcome.playerStorage,
-    slots: outcome.result._tag === 'Transferred' && updated !== undefined ? updated.slots : slots,
+    slots: outcome.containerStorage.containers.reduce((_, container) => container.slots, slots),
     result: outcome.result,
   }
 }
@@ -944,7 +941,7 @@ export const shulkerSlotsFromItem = (
       if (max === undefined || damage === undefined)
         return Result.fail({ _tag: 'InvalidShulkerContents' })
       const parsed = Eq.durability(max - damage, max)
-      if (Result.isFailure(parsed) || !Eq.isValidDurabilityForStack(stack, parsed.success))
+      if (Result.isFailure(parsed))
         return Result.fail({ _tag: 'InvalidShulkerContents' })
       durability = parsed.success
     }

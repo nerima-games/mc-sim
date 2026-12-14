@@ -37,6 +37,45 @@ const itemStack = (...args: Parameters<typeof itemStackResult>): ItemStack => {
 const bytes = (value: unknown): string => JSON.stringify(value)
 
 describe('container storage domain', () => {
+  it('rejects attempts to break a missing box or place a different item', () => {
+    const empty = emptyContainerStorage()
+    expect(Result.isFailure(breakShulker(empty, 'missing').result)).toBe(true)
+    expect(Result.isFailure(placeShulker(empty, 'box', itemStack('stone', 1)).result)).toBe(true)
+    const chest = createContainer(empty, 'chest', 'chest').storage.containers[0]!
+    expect(Result.isFailure(shulkerItemFromContainer(chest))).toBe(true)
+    const box = createContainer(empty, 'box', 'shulker_box').storage.containers[0]!
+    const slots = [...box.slots]
+    slots[0] = { ...itemStack('shulker_box', 1), durability: null }
+    expect(Result.isFailure(shulkerItemFromContainer({ ...box, slots }))).toBe(true)
+    expect(Result.isFailure(breakShulker({ containers: [{ ...box, slots }] }, 'box').result)).toBe(true)
+  })
+  it('rejects invalid and nested contents when unpacking a shulker', () => {
+    const emptyBox = itemStack('shulker_box', 1)
+    const boxWith = (slot: number, item: ItemStack) => itemStack('shulker_box', 1, {
+      components: { ...emptyBox.components, container: [{ slot: ContainerSlotIndex(slot), item }] },
+    })
+    expect(Result.isFailure(shulkerSlotsFromItem(boxWith(0, emptyBox)))).toBe(true)
+    expect(Result.isFailure(shulkerSlotsFromItem(boxWith(27, itemStack('stone', 1))))).toBe(true)
+    const duplicate = itemStack('shulker_box', 1, { components: { ...emptyBox.components, container: [
+      { slot: ContainerSlotIndex(0), item: itemStack('stone', 1) },
+      { slot: ContainerSlotIndex(0), item: itemStack('stone', 1) },
+    ] } })
+    expect(Result.isFailure(shulkerSlotsFromItem(duplicate))).toBe(true)
+    expect(Result.isSuccess(shulkerSlotsFromItem(emptyBox))).toBe(true)
+    const bow = itemStack('bow', 1)
+    const noDurability = { ...bow, components: { ...bow.components, maxDamage: undefined, damage: undefined } }
+    expect(Result.isFailure(shulkerSlotsFromItem(boxWith(0, noDurability)))).toBe(true)
+    const brokenBow = { ...bow, components: { ...bow.components, damage: ItemDamage(bow.components.maxDamage ?? 0) } }
+    expect(Result.isFailure(shulkerSlotsFromItem(boxWith(0, brokenBow)))).toBe(true)
+  })
+  it('rejects non-plain component records while packing a box', () => {
+    class Components {}
+    const box = createContainer(emptyContainerStorage(), 'box', 'shulker_box').storage.containers[0]!
+    const stone = itemStack('stone', 1)
+    const slots = [...box.slots]
+    slots[0] = { ...stone, components: Object.assign(new Components(), stone.components), durability: null }
+    expect(Result.isFailure(shulkerItemFromContainer({ ...box, slots }))).toBe(true)
+  })
   it('restores component-defined durability from a shulker item', () => {
     const components = Result.getOrThrow(itemComponents('bow', { maxDamage: MaxDamage(1), damage: ItemDamage(0) }))
     const inner = itemStack('bow', 1, { components })

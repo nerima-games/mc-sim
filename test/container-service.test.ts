@@ -114,6 +114,12 @@ describe('ContainerStorageService', () => {
     yield* coordinator.commit(placed)
     expect((yield* service.containerSnapshotAt(first))).toBeNull()
     expect((yield* service.containerSnapshotAt(second))?.kind).toBe('shulker_box')
+    const after = yield* coordinator.snapshot(CONTAINER_STORAGE_REPLICATED_OWNER_ID, ContainerStorageSnapshotSchema)
+    const missing = yield* service.planBreakShulkerAt({
+      world: after.world, expectedRevision: after.revision, expectedDimensions: [], state: after.state,
+    }, first)
+    expect(Result.isFailure(missing.result)).toBe(true)
+    expect(missing.changes).toEqual([])
   }))
   it.effect('keeps ender owners separate while reopening the same owner', () => Effect.gen(function* () {
     const firstOwner = playerOwnerId
@@ -128,6 +134,10 @@ describe('ContainerStorageService', () => {
       playerOwnerId, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 0, count: 2,
     })
     expect(moved._tag).toBe('Transferred')
+    const emptyTransfer = yield* service.transferEnderItem({
+      playerOwnerId: firstOwner, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 1, count: 1,
+    })
+    expect(emptyTransfer._tag).toBe('EmptySource')
     const saved = yield* service.enderSnapshot(firstOwner)
     expect(saved.slots[0]?.count).toBe(2)
     expect((yield* service.enderSnapshot(secondOwner)).slots[0]).toBeNull()
