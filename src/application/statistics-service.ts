@@ -26,15 +26,20 @@
  * the inventory has it. Fewer services when the state is shared; separate
  * services when the resets differ.
  */
-import { AchievementIdSchema, SaveSliceIdSchema, SaveVersionSchema, type StageRegistration } from '@nerima-games/mc-kernel'
+import { AchievementIdSchema, SaveSliceIdSchema, SaveVersionSchema, type EntityId, type StageRegistration } from '@nerima-games/mc-kernel'
 import type { SaveSliceRegistration } from '@nerima-games/mc-kernel/domain/save-slices'
-import { Context, Effect, Layer, Ref, Result, Schema } from 'effect'
+import { Context, Effect, Layer, Ref, Result, Schema, type Brand } from 'effect'
 import * as Statistics from '../domain/statistics.js'
 import type { DomainEventBusApi } from './domain-event-bus.js'
 
 export const StatisticsServiceRecordSuccessSchema: Schema.Schema<void> = Schema.Undefined
 export const StatisticsServiceRecordErrorSchema: Schema.Schema<Statistics.StatisticsRecordFailure> =
   Statistics.StatisticsRecordFailureSchema
+
+export type StatisticValue = number & Brand.Brand<'StatisticValue'>
+const StatisticValueSchema: Schema.Codec<StatisticValue, number> =
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)).pipe(Schema.brand('StatisticValue'))
+const statisticValue = Schema.decodeUnknownSync(StatisticValueSchema)
 
 export type StatisticsServiceApi = {
   /** Whole record, for persistence and for mx-ui's statistics screen. */
@@ -50,7 +55,7 @@ export type StatisticsServiceApi = {
     amount?: number,
   ) => Effect.Effect<void, Statistics.StatisticsRecordFailure>
   readonly recordTick: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
-  readonly summary: Effect.Effect<Readonly<{ playTicks: number; days: number; blocksMined: number; deaths: number }>>
+  readonly summary: Effect.Effect<Readonly<{ playTicks: StatisticValue; days: StatisticValue; blocksMined: StatisticValue; deaths: StatisticValue }>>
   readonly recordBlockMined: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
   readonly recordDeath: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
   readonly counterOf: (key: Statistics.StatisticKey) => Effect.Effect<number>
@@ -108,10 +113,10 @@ export const makeStatisticsService = (
       summary: Ref.get(state).pipe(Effect.map((current) => {
         const playTicks = Statistics.counterOf(current, 'play.ticks')
         return {
-          playTicks,
-          days: Math.floor(playTicks / 24000),
-          blocksMined: Statistics.counterOf(current, 'blocks.mined'),
-          deaths: Statistics.counterOf(current, 'deaths'),
+          playTicks: statisticValue(playTicks),
+          days: statisticValue(Math.floor(playTicks / 24000)),
+          blocksMined: statisticValue(Statistics.counterOf(current, 'blocks.mined')),
+          deaths: statisticValue(Statistics.counterOf(current, 'deaths')),
         }
       })),
       recordBlockMined: () => record('blocks.mined'),
@@ -142,7 +147,7 @@ export const statisticsTickStage = (
 
 export const statisticsEventPublisher = (
   statistics: StatisticsServiceApi,
-  playerId: string,
+  playerId: EntityId,
   publish: DomainEventBusApi['publish'],
 ): DomainEventBusApi['publish'] => (event) => Effect.uninterruptible(Effect.flatMap(publish(event), () =>
   event._tag === 'BlockBroken' && event.actor === playerId

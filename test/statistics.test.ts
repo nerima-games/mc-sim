@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Result, Schema } from 'effect'
-import { AchievementIdSchema, ClockPort, DeltaTimeSecs, DomainEventSchema, EpochMillis, MonotonicTimeSecs, fixedClock } from '@nerima-games/mc-kernel'
+import { AchievementIdSchema, ClockPort, DeltaTimeSecs, DomainEventSchema, EntityIdSchema, EpochMillis, MonotonicTimeSecs, fixedClock } from '@nerima-games/mc-kernel'
 import { SIM_STAGE_IDS } from '../src/stages/stage-ids'
 import { makeStatisticsTrackedVitalsService } from '../src/application/vitals-service'
 import { DamageAmount, DamageCause } from '../src/domain/vitals'
@@ -46,7 +46,7 @@ describe('event counters', () => {
   }))
   it.effect('counts BlockBroken only for the selected player', () => Effect.gen(function* () {
     const statistics = yield* makeStatisticsService()
-    const publish = statisticsEventPublisher(statistics, 'player-1', () => Effect.void)
+    const publish = statisticsEventPublisher(statistics, Schema.decodeUnknownSync(EntityIdSchema)('player-1'), () => Effect.void)
     const event = yield* Schema.decodeUnknownEffect(DomainEventSchema)({
       _tag: 'BlockBroken', tick: 1, actor: 'player-1',
       address: { dimension: 'overworld', position: { x: 1, y: 64, z: -2 } }, block: 1,
