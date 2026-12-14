@@ -1,13 +1,15 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Result, Schema } from 'effect'
-import { BlockAddressSchema } from '@nerima-games/mc-kernel'
+import { BlockAddressSchema, ContainerSlotIndex, ItemDamage, MaxDamage, itemComponents } from '@nerima-games/mc-kernel'
 import { makeInventoryService } from '../src/application/inventory-service'
 import {
   CHEST_CONTAINER_CAPACITY,
   CONTAINER_STORAGE_SNAPSHOT_VERSION,
   DISPENSER_CONTAINER_CAPACITY,
   containerIdAt,
+  breakShulker,
   createContainer,
+  placeShulker,
   drainContainer,
   emptyContainerStorage,
   HOPPER_CONTAINER_CAPACITY,
@@ -15,13 +17,16 @@ import {
   findContainer,
   moveContainerItem,
   snapshotContainerStorage,
+  shulkerItemFromContainer,
+  shulkerSlotsFromItem,
+  transferEnderItem,
   transferContainerItem,
   validateContainerStorageSnapshot,
   worldContainerId,
   worldContainerIdAt,
 } from '../src/domain/container-storage'
 import { itemStack as itemStackResult, type ItemStack } from '../src/domain/inventory'
-import { emptyPlayerStorage } from '../src/domain/player-storage'
+import { emptyPlayerStorage, validatePlayerStorageSnapshot } from '../src/domain/player-storage'
 
 const itemStack = (...args: Parameters<typeof itemStackResult>): ItemStack => {
   const result = itemStackResult(...args)
@@ -32,6 +37,86 @@ const itemStack = (...args: Parameters<typeof itemStackResult>): ItemStack => {
 const bytes = (value: unknown): string => JSON.stringify(value)
 
 describe('container storage domain', () => {
+  it('restores component-defined durability from a shulker item', () => {
+    const components = Result.getOrThrow(itemComponents('bow', { maxDamage: MaxDamage(1), damage: ItemDamage(0) }))
+    const inner = itemStack('bow', 1, { components })
+    const emptyBox = itemStack('shulker_box', 1)
+    const box = itemStack('shulker_box', 1, { components: {
+      ...emptyBox.components, container: [{ slot: ContainerSlotIndex(0), item: inner }],
+    } })
+    const slots = Result.getOrThrow(shulkerSlotsFromItem(box))
+    expect(slots[0]?.durability).toEqual({ current: 1, max: 1 })
+    const placed = placeShulker(emptyContainerStorage(), 'box', box)
+    expect(validateContainerStorageSnapshot(snapshotContainerStorage(placed.storage))._tag).toBe('Valid')
+    const moved = transferContainerItem(emptyPlayerStorage(), placed.storage, {
+      direction: 'ContainerToPlayer', containerId: 'box', playerSlot: 0, containerSlot: 0, count: 1,
+    })
+    expect(moved.result._tag).toBe('Transferred')
+    expect(validatePlayerStorageSnapshot(moved.playerStorage)._tag).toBe('Valid')
+    expect(moved.playerStorage.inventoryDurability[0]).toEqual({ current: 1, max: 1 })
+  })
+  it('keeps ender contents in the supplied player-owned slots', () => {
+    const empty = Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null)
+    const player = emptyPlayerStorage()
+    const playerSlots = [...player.inventory.slots]
+    playerSlots[0] = itemStack('stone', 2)
+    const first = transferEnderItem({ ...player, inventory: { slots: playerSlots } }, empty, {
+      direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 0, count: 2,
+    })
+    expect(first.result._tag).toBe('Transferred')
+    const reopened = transferEnderItem(first.playerStorage, first.slots, {
+      direction: 'ContainerToPlayer', playerSlot: 0, containerSlot: 0, count: 2,
+    })
+    expect(reopened.result._tag).toBe('Transferred')
+    expect(reopened.playerStorage.inventory.slots[0]?.count).toBe(2)
+    expect(empty[0]).toBeNull()
+  })
+  it('round trips a shulker while normalising conflicting damage components', () => {
+    const components = Result.getOrThrow(itemComponents('bow', { maxDamage: MaxDamage(1), damage: ItemDamage(0) }))
+    const stack = itemStack('bow', 1, { components })
+    const created = createContainer(emptyContainerStorage(), 'box', 'shulker_box').storage.containers[0]!
+    const slots = [...created.slots]
+    slots[4] = { ...stack, durability: { current: ItemDamage(284), max: MaxDamage(384) } }
+    const filled = { containers: [{ ...created, slots }] }
+    const broken = breakShulker(filled, 'box')
+    const box = Result.getOrThrow(broken.result)
+    expect(broken.storage.containers).toHaveLength(0)
+    expect(Result.isSuccess(shulkerItemFromContainer({ ...created, slots }))).toBe(true)
+    const nested = box.components.container?.[0]?.item
+    expect(nested?.components.damage).toBe(100)
+    expect(nested?.components.maxDamage).toBe(384)
+    expect(nested?.components.customName).toEqual(stack.components.customName)
+    const restored = Result.getOrThrow(shulkerSlotsFromItem(box))
+    expect(restored[4]?.durability).toEqual({ current: 284, max: 384 })
+    const placed = placeShulker(broken.storage, 'elsewhere', box)
+    expect(Result.getOrThrow(placed.result)._tag).toBe('Created')
+    expect(placed.storage.containers[0]?.slots[4]?.durability).toEqual({ current: 284, max: 384 })
+  })
+  it('rejects shulker boxes from players and other containers', () => {
+    const initial = createContainer(emptyContainerStorage(), 'target', 'shulker_box').storage
+    const player = emptyPlayerStorage()
+    const slots = [...player.inventory.slots]
+    slots[0] = itemStack('shulker_box', 1)
+    const sourcePlayer = { ...player, inventory: { slots } }
+    const transfer = transferContainerItem(sourcePlayer, initial, {
+      direction: 'PlayerToContainer', containerId: 'target', playerSlot: 0, containerSlot: 0, count: 1,
+    })
+    expect(transfer.result._tag).toBe('ShulkerNestingForbidden')
+    expect(transfer.containerStorage).toBe(initial)
+    expect(transfer.playerStorage).toBe(sourcePlayer)
+
+    const chest = createContainer(initial, 'source', 'chest').storage
+    const source = chest.containers.find((container) => container.id === 'source')!
+    const sourceSlots = [...source.slots]
+    sourceSlots[0] = { ...itemStack('shulker_box', 1), durability: null }
+    const filled = { containers: chest.containers.map((container) =>
+      container.id === 'source' ? { ...container, slots: sourceSlots } : container) }
+    const moved = moveContainerItem(filled, {
+      sourceContainerId: 'source', sourceSlot: 0, destinationContainerId: 'target', destinationSlot: 0, count: 1,
+    })
+    expect(moved.result._tag).toBe('ShulkerNestingForbidden')
+    expect(moved.storage).toBe(filled)
+  })
   it('creates one fixed-capacity chest under a stable block id', () => {
     const id = containerIdAt('overworld', { x: 12, y: 64, z: -7 })
     expect(id).toBe('overworld:12,64,-7')

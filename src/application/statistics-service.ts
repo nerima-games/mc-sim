@@ -26,9 +26,11 @@
  * the inventory has it. Fewer services when the state is shared; separate
  * services when the resets differ.
  */
-import { AchievementIdSchema } from '@nerima-games/mc-kernel'
+import { AchievementIdSchema, SaveSliceIdSchema, SaveVersionSchema, type StageRegistration } from '@nerima-games/mc-kernel'
+import type { SaveSliceRegistration } from '@nerima-games/mc-kernel/domain/save-slices'
 import { Context, Effect, Layer, Ref, Result, Schema } from 'effect'
 import * as Statistics from '../domain/statistics.js'
+import type { DomainEventBusApi } from './domain-event-bus.js'
 
 export const StatisticsServiceRecordSuccessSchema: Schema.Schema<void> = Schema.Undefined
 export const StatisticsServiceRecordErrorSchema: Schema.Schema<Statistics.StatisticsRecordFailure> =
@@ -47,6 +49,10 @@ export type StatisticsServiceApi = {
     key: Statistics.StatisticKey,
     amount?: number,
   ) => Effect.Effect<void, Statistics.StatisticsRecordFailure>
+  readonly recordTick: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
+  readonly summary: Effect.Effect<Readonly<{ playTicks: number; days: number; blocksMined: number; deaths: number }>>
+  readonly recordBlockMined: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
+  readonly recordDeath: () => Effect.Effect<void, Statistics.StatisticsRecordFailure>
   readonly counterOf: (key: Statistics.StatisticKey) => Effect.Effect<number>
   /**
    * Mark an achievement earned. Idempotent.
@@ -87,29 +93,77 @@ export class StatisticsService extends StatisticsServiceBase {}
 export const makeStatisticsService = (
   initial: Statistics.Statistics = Statistics.EMPTY_STATISTICS,
 ): Effect.Effect<StatisticsServiceApi> =>
-  Effect.map(Ref.make(Statistics.normaliseStatistics(initial)), (state) => ({
-    snapshot: Ref.get(state),
-    record: (key, amount) =>
+  Effect.map(Ref.make(Statistics.normaliseStatistics(initial)), (state) => {
+    const record = (key: Statistics.StatisticKey, amount?: number): Effect.Effect<void, Statistics.StatisticsRecordFailure> =>
       Ref.modify(state, (current): readonly [Result.Result<void, Statistics.StatisticsRecordFailure>, Statistics.Statistics] => {
         const next = Statistics.record(current, key, amount)
         return Result.isSuccess(next)
           ? [Result.succeed(undefined), next.success]
           : [Result.fail(next.failure), current]
-      }).pipe(Effect.flatMap(Effect.fromResult)),
-    counterOf: (key) => Ref.get(state).pipe(Effect.map((current) => Statistics.counterOf(current, key))),
-    unlock: (id) =>
-      Schema.decodeUnknownEffect(AchievementIdSchema)(id).pipe(
-        Effect.flatMap((validId) => Ref.update(state, (current) => Statistics.unlock(current, validId))),
-      ),
-    isUnlocked: (id) =>
-      Schema.decodeUnknownEffect(AchievementIdSchema)(id).pipe(
-        Effect.flatMap((validId) =>
-          Ref.get(state).pipe(Effect.map((current) => Statistics.isUnlocked(current, validId))),
+      }).pipe(Effect.flatMap(Effect.fromResult))
+    return {
+      snapshot: Ref.get(state),
+      record,
+      recordTick: () => record('play.ticks'),
+      summary: Ref.get(state).pipe(Effect.map((current) => {
+        const playTicks = Statistics.counterOf(current, 'play.ticks')
+        return {
+          playTicks,
+          days: Math.floor(playTicks / 24000),
+          blocksMined: Statistics.counterOf(current, 'blocks.mined'),
+          deaths: Statistics.counterOf(current, 'deaths'),
+        }
+      })),
+      recordBlockMined: () => record('blocks.mined'),
+      recordDeath: () => record('deaths'),
+      counterOf: (key) => Ref.get(state).pipe(Effect.map((current) => Statistics.counterOf(current, key))),
+      unlock: (id) =>
+        Schema.decodeUnknownEffect(AchievementIdSchema)(id).pipe(
+          Effect.flatMap((validId) => Ref.update(state, (current) => Statistics.unlock(current, validId))),
         ),
-      ),
-    restore: (next) => Ref.set(state, Statistics.normaliseStatistics(next)),
-    reset: Ref.set(state, Statistics.EMPTY_STATISTICS),
-  }))
+      isUnlocked: (id) =>
+        Schema.decodeUnknownEffect(AchievementIdSchema)(id).pipe(
+          Effect.flatMap((validId) =>
+            Ref.get(state).pipe(Effect.map((current) => Statistics.isUnlocked(current, validId))),
+          ),
+        ),
+      restore: (next) => Ref.set(state, Statistics.normaliseStatistics(next)),
+      reset: Ref.set(state, Statistics.EMPTY_STATISTICS),
+    }
+  })
+
+export const statisticsTickStage = (
+  stage: StageRegistration,
+  statistics: StatisticsServiceApi,
+): StageRegistration => ({
+  ...stage,
+  run: (dt) => Effect.uninterruptible(Effect.andThen(stage.run(dt), Effect.orDie(statistics.recordTick()))),
+})
+
+export const statisticsEventPublisher = (
+  statistics: StatisticsServiceApi,
+  playerId: string,
+  publish: DomainEventBusApi['publish'],
+): DomainEventBusApi['publish'] => (event) => Effect.uninterruptible(Effect.flatMap(publish(event), () =>
+  event._tag === 'BlockBroken' && event.actor === playerId
+    ? Effect.orDie(statistics.recordBlockMined())
+    : Effect.void))
+
+const StatisticsSaveSliceSchema: Schema.Codec<Statistics.Statistics, unknown> = Schema.Struct({
+  counters: Schema.Record(Schema.String, Schema.Finite),
+  unlocked: Schema.Array(Schema.String),
+})
+
+export const statisticsSaveRegistration = (
+  statistics: StatisticsServiceApi,
+): SaveSliceRegistration<typeof StatisticsSaveSliceSchema, never, never> => ({
+  id: Schema.decodeUnknownSync(SaveSliceIdSchema)('statistics'),
+  version: Schema.decodeUnknownSync(SaveVersionSchema)(1),
+  schema: StatisticsSaveSliceSchema,
+  snapshot: statistics.snapshot,
+  restore: statistics.restore,
+  migrations: [],
+})
 
 export const StatisticsServiceLayer = (
   initial: Statistics.Statistics = Statistics.EMPTY_STATISTICS,

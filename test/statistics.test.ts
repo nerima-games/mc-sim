@@ -1,8 +1,14 @@
 import { describe, expect, it } from '@effect/vitest'
 import { Effect, Result, Schema } from 'effect'
-import { AchievementIdSchema } from '@nerima-games/mc-kernel'
+import { AchievementIdSchema, ClockPort, DeltaTimeSecs, DomainEventSchema, EpochMillis, MonotonicTimeSecs, fixedClock } from '@nerima-games/mc-kernel'
+import { SIM_STAGE_IDS } from '../src/stages/stage-ids'
+import { makeStatisticsTrackedVitalsService } from '../src/application/vitals-service'
+import { DamageAmount, DamageCause } from '../src/domain/vitals'
 import {
   makeStatisticsService,
+  statisticsSaveRegistration,
+  statisticsEventPublisher,
+  statisticsTickStage,
   StatisticsService,
   StatisticsServiceLayer,
 } from '../src/application/statistics-service'
@@ -21,6 +27,63 @@ const achievementId = Schema.decodeUnknownSync(AchievementIdSchema)
 
 const recorded = (statistics: Statistics, key: string, amount?: unknown): Statistics =>
   Result.getOrThrow(record(statistics, key, amount))
+
+describe('event counters', () => {
+  it.effect('counts each completed simulation stage tick', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    const stage = statisticsTickStage({ id: SIM_STAGE_IDS.physics, run: () => Effect.void }, statistics)
+    const clock = fixedClock({ monotonicSecs: MonotonicTimeSecs(0), wallClockEpochMillis: EpochMillis(0) })
+    yield* stage.run(DeltaTimeSecs(0.05)).pipe(Effect.provideService(ClockPort, clock))
+    yield* stage.run(DeltaTimeSecs(0.05)).pipe(Effect.provideService(ClockPort, clock))
+    expect((yield* statistics.summary).playTicks).toBe(2)
+  }))
+  it.effect('reports play ticks and completed days across the day boundary', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    yield* statistics.record('play.ticks', 23999)
+    expect((yield* statistics.summary).days).toBe(0)
+    yield* statistics.recordTick()
+    expect(yield* statistics.summary).toEqual({ playTicks: 24000, days: 1, blocksMined: 0, deaths: 0 })
+  }))
+  it.effect('counts BlockBroken only for the selected player', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    const publish = statisticsEventPublisher(statistics, 'player-1', () => Effect.void)
+    const event = yield* Schema.decodeUnknownEffect(DomainEventSchema)({
+      _tag: 'BlockBroken', tick: 1, actor: 'player-1',
+      address: { dimension: 'overworld', position: { x: 1, y: 64, z: -2 } }, block: 1,
+    })
+    const other = yield* Schema.decodeUnknownEffect(DomainEventSchema)({
+      _tag: 'BlockBroken', tick: 1, actor: 'player-2',
+      address: { dimension: 'overworld', position: { x: 2, y: 64, z: -2 } }, block: 1,
+    })
+    yield* publish(event)
+    yield* publish(other)
+    expect(yield* statistics.counterOf('blocks.mined')).toBe(1)
+  }))
+  it.effect('counts each death transition once', () => Effect.gen(function* () {
+    const statistics = yield* makeStatisticsService()
+    const vitals = yield* makeStatisticsTrackedVitalsService(statistics)
+    const blow = { amount: DamageAmount(40), cause: DamageCause('lava') }
+    yield* vitals.damage(blow)
+    yield* vitals.damage(blow)
+    expect(yield* statistics.counterOf('deaths')).toBe(1)
+    yield* vitals.respawn
+    yield* vitals.damage(blow)
+    expect(yield* statistics.counterOf('deaths')).toBe(2)
+  }))
+  it.effect('records mining and death across snapshot restoration', () =>
+    Effect.gen(function* () {
+      const original = yield* makeStatisticsService()
+      yield* original.recordBlockMined()
+      yield* original.recordBlockMined()
+      yield* original.recordDeath()
+      const snapshot = yield* statisticsSaveRegistration(original).snapshot
+      const restored = yield* makeStatisticsService()
+      yield* statisticsSaveRegistration(restored).restore(snapshot)
+      expect(yield* restored.counterOf('blocks.mined')).toBe(2)
+      expect(yield* restored.counterOf('deaths')).toBe(1)
+    }),
+  )
+})
 
 describe('counting', () => {
   it.effect('a counter starts at zero and is never undefined', () =>

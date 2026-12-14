@@ -13,6 +13,9 @@ import {
   ContainerStorageServiceLayer,
   ContainerStorageSnapshotSchema,
   containerStorageOwnerRegistration,
+  enderStorageOwnerRegistration,
+  encodeEnderStorage,
+  decodeEnderStorage,
   makeContainerStorageService,
   playerStorageOwnerRegistration,
   PlayerStorageSnapshotSchema,
@@ -91,6 +94,51 @@ const makeFixture = (playerStorage: PlayerStorage = emptyPlayerStorage()) =>
   })
 
 describe('ContainerStorageService', () => {
+  it.effect('plans shulker break and placement for atomic composition', () => Effect.gen(function* () {
+    const { coordinator, service } = yield* makeFixture()
+    const first = addressAt(20)
+    const second = addressAt(21)
+    yield* service.createContainerAt(first, 'shulker_box')
+    const source = yield* coordinator.snapshot(CONTAINER_STORAGE_REPLICATED_OWNER_ID, ContainerStorageSnapshotSchema)
+    const dimensions = [{ dimension: first.dimension, expectedRevision: yield* coordinator.dimensionRevision(first.dimension) }]
+    const broken = yield* service.planBreakShulkerAt({
+      world: source.world, expectedRevision: source.revision, expectedDimensions: dimensions, state: source.state,
+    }, first)
+    const box = Result.getOrThrow(broken.result)
+    yield* coordinator.commit(broken)
+    const current = yield* coordinator.snapshot(CONTAINER_STORAGE_REPLICATED_OWNER_ID, ContainerStorageSnapshotSchema)
+    const placed = yield* service.planPlaceShulkerAt({
+      world: current.world, expectedRevision: current.revision, expectedDimensions: [{ dimension: second.dimension, expectedRevision: yield* coordinator.dimensionRevision(second.dimension) }], state: current.state,
+    }, second, box)
+    expect(Result.getOrThrow(placed.result)._tag).toBe('Created')
+    yield* coordinator.commit(placed)
+    expect((yield* service.containerSnapshotAt(first))).toBeNull()
+    expect((yield* service.containerSnapshotAt(second))?.kind).toBe('shulker_box')
+  }))
+  it.effect('keeps ender owners separate while reopening the same owner', () => Effect.gen(function* () {
+    const firstOwner = playerOwnerId
+    const secondOwner = Schema.decodeUnknownSync(ReplicatedOwnerIdSchema)('ender-second')
+    const coordinator = yield* makeWorldCommitCoordinator({
+      world,
+      owners: [enderStorageOwnerRegistration(firstOwner), enderStorageOwnerRegistration(secondOwner),
+        playerStorageOwnerRegistration(playerOwnerId, playerWithStack('stone', 2))],
+    })
+    const service = yield* makeContainerStorageService().pipe(Effect.provideService(WorldCommitCoordinator, coordinator))
+    const moved = yield* service.transferEnderItem({
+      playerOwnerId, direction: 'PlayerToContainer', playerSlot: 0, containerSlot: 0, count: 2,
+    })
+    expect(moved._tag).toBe('Transferred')
+    const saved = yield* service.enderSnapshot(firstOwner)
+    expect(saved.slots[0]?.count).toBe(2)
+    expect((yield* service.enderSnapshot(secondOwner)).slots[0]).toBeNull()
+    const encoded = yield* encodeEnderStorage(saved)
+    const decoded = yield* decodeEnderStorage(JSON.parse(JSON.stringify(encoded)))
+    const restoredCoordinator = yield* makeWorldCommitCoordinator({
+      world, owners: [enderStorageOwnerRegistration(firstOwner, decoded)],
+    })
+    const restored = yield* makeContainerStorageService().pipe(Effect.provideService(WorldCommitCoordinator, restoredCoordinator))
+    expect((yield* restored.enderSnapshot(firstOwner)).slots[0]?.count).toBe(2)
+  }))
   it.effect('creates address-keyed containers and atomically commits typed storage operations', () =>
     Effect.flatMap(makeFixture(playerWithStack('stone', 5)), ({ coordinator, published, service }) =>
       Effect.gen(function* () {

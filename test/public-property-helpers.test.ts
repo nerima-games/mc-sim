@@ -91,6 +91,7 @@ const sampleItemStack = Result.getOrThrow(PublicApi.itemStack('stone', 1))
 
 // Opaque declarations need explicit representatives, each checked by its exported root Schema below.
 const opaqueSchemaInputProviders: Readonly<Record<string, () => unknown>> = {
+  EnderStorageSnapshotSchema: () => ({ slots: Array.from({ length: 27 }, () => null) }),
   AchievementServiceErrorSchema: () => construct(PublicApi.AchievementCommitMismatch, {
     expectedWorld: 'world',
     actualWorld: 'world',

@@ -9,6 +9,7 @@ import {
 import * as Container from '../domain/container-storage.js'
 import * as PlayerStorage from '../domain/player-storage.js'
 import * as Inv from '../domain/inventory.js'
+import { LegacyItemStackSchema } from '../domain/save-data.js'
 import * as Eq from '../domain/equipment.js'
 import { rollBonusChestSlots, type BonusChestStructureId } from '../domain/bonus-chest-loot.js'
 import { SchemaErrorSchema } from '../schema-errors.js'
@@ -63,6 +64,47 @@ export const ContainerStorageSnapshotSchema: Schema.Codec<Container.ContainerSto
   return ids.size === containers.length
 }))
 
+export type EnderStorageSnapshot = Readonly<{ slots: ReadonlyArray<Container.ContainerSlot> }>
+
+export const EnderStorageSnapshotSchema: Schema.Codec<EnderStorageSnapshot, unknown> = Schema.Struct({
+  slots: Schema.Array(ContainerSlotSchema).check(
+    Schema.isBetweenLength(Container.CHEST_CONTAINER_CAPACITY, Container.CHEST_CONTAINER_CAPACITY),
+  ),
+})
+
+const EnderStorageSaveSchema = Schema.Struct({
+  slots: Schema.Array(Schema.NullOr(Schema.Struct({
+    stack: LegacyItemStackSchema,
+    durability: Schema.NullOr(Eq.DurabilitySchema),
+  }))),
+})
+
+export const encodeEnderStorage = (snapshot: EnderStorageSnapshot): Effect.Effect<unknown, Schema.SchemaError> =>
+  Schema.encodeUnknownEffect(EnderStorageSaveSchema)({
+    slots: snapshot.slots.map((slot) => slot === null ? null : {
+      stack: { item: slot.item, count: slot.count, components: slot.components },
+      durability: slot.durability,
+    }),
+  })
+
+export const decodeEnderStorage = (value: unknown): Effect.Effect<EnderStorageSnapshot, Schema.SchemaError> =>
+  Effect.flatMap(Schema.decodeUnknownEffect(EnderStorageSaveSchema)(value), (saved) =>
+    Schema.decodeUnknownEffect(EnderStorageSnapshotSchema)({
+      slots: saved.slots.map((slot) => slot === null ? null : { ...slot.stack, durability: slot.durability }),
+    }))
+
+export const enderStorageOwnerId = (playerOwnerId: ReplicatedOwnerId): ReplicatedOwnerId =>
+  makeReplicatedOwnerId(`ender:${playerOwnerId}`)
+
+export const enderStorageOwnerRegistration = (
+  playerOwnerId: ReplicatedOwnerId,
+  initialState: EnderStorageSnapshot = { slots: Array.from({ length: Container.CHEST_CONTAINER_CAPACITY }, () => null) },
+): ReplicatedOwnerRegistration<typeof EnderStorageSnapshotSchema> => ({
+  ownerId: enderStorageOwnerId(playerOwnerId),
+  schema: EnderStorageSnapshotSchema,
+  initialState,
+})
+
 const InventorySlotSchema: Schema.Codec<Inv.Slot, unknown> = Schema.Union([
   Inv.ItemStackSchema,
   Schema.Undefined,
@@ -85,7 +127,7 @@ export const PlayerStorageSnapshotSchema: Schema.Codec<PlayerStorage.PlayerStora
     const durability = inventoryDurability[index]
     if (slot === undefined) return durability === null
     return Eq.isDamageableItemType(slot.item)
-      ? Eq.isValidDurabilityForItem(slot.item, durability)
+      ? Eq.isValidDurabilityForStack(slot, durability)
       : durability === null
   })))
 
@@ -114,6 +156,7 @@ export const ContainerTransferResultSchema: Schema.Codec<Container.ContainerTran
   Schema.Struct({ _tag: Schema.Literal('EmptySource') }),
   Schema.Struct({ _tag: Schema.Literal('InsufficientSource'), available: PositiveSafeIntegerSchema }),
   Schema.Struct({ _tag: Schema.Literal('DestinationMismatch') }),
+  Schema.Struct({ _tag: Schema.Literal('ShulkerNestingForbidden') }),
   Schema.Struct({ _tag: Schema.Literal('DestinationFull') }),
   Schema.Struct({ _tag: Schema.Literal('InvalidDirection') }),
   Schema.Struct({ _tag: Schema.Literal('InvalidSourceStack') }),
@@ -153,6 +196,7 @@ export const ContainerMoveResultSchema: Schema.Codec<Container.ContainerMoveResu
   Schema.Struct({ _tag: Schema.Literal('EmptySource') }),
   Schema.Struct({ _tag: Schema.Literal('InsufficientSource'), available: PositiveSafeIntegerSchema }),
   Schema.Struct({ _tag: Schema.Literal('DestinationMismatch') }),
+  Schema.Struct({ _tag: Schema.Literal('ShulkerNestingForbidden') }),
   Schema.Struct({ _tag: Schema.Literal('DestinationFull') }),
   Schema.Struct({ _tag: Schema.Literal('InvalidSourceStack') }),
   Schema.Struct({ _tag: Schema.Literal('InvalidDestinationStack') }),
@@ -225,7 +269,13 @@ export type ContainerStorageMoveRequest = Readonly<{
   count: number
 }>
 
+export type EnderStorageTransferRequest = Container.EnderTransferRequest & Readonly<{
+  playerOwnerId: ReplicatedOwnerId
+}>
+
 export type ContainerStorageServiceApi = Readonly<{
+  enderSnapshot: (ownerId: ReplicatedOwnerId) => Effect.Effect<EnderStorageSnapshot, ContainerStorageServiceFailure>
+  transferEnderItem: (request: EnderStorageTransferRequest) => Effect.Effect<Container.ContainerTransferResult, ContainerStorageServiceFailure>
   snapshot: Effect.Effect<Container.ContainerStorageSnapshot, ContainerStorageServiceFailure>
   containerSnapshot: (
     id: Container.WorldContainerId,
@@ -233,6 +283,15 @@ export type ContainerStorageServiceApi = Readonly<{
   containerSnapshotAt: (
     address: BlockAddress,
   ) => Effect.Effect<Container.Container | null, ContainerStorageServiceFailure>
+  planBreakShulkerAt: (
+    snapshot: ContainerStoragePlanSnapshot,
+    address: BlockAddress,
+  ) => Effect.Effect<WorldCommitPlanFragment<Result.Result<Inv.ItemStack, Container.ShulkerItemFailure>>, ContainerStorageServiceFailure>
+  planPlaceShulkerAt: (
+    snapshot: ContainerStoragePlanSnapshot,
+    address: BlockAddress,
+    item: Inv.ItemStack,
+  ) => Effect.Effect<WorldCommitPlanFragment<Result.Result<Container.CreateContainerResult, Container.ShulkerItemFailure>>, ContainerStorageServiceFailure>
   planCreateContainerAt: (
     snapshot: ContainerStoragePlanSnapshot,
     address: BlockAddress,
@@ -391,6 +450,37 @@ export const makeContainerStorageService = (): Effect.Effect<
           postCommitEvents: [],
         } satisfies WorldCommitPlanFragment<Container.CreateContainerResult>
       })
+
+    const planShulkerOutcome = <A>(
+      snapshot: ContainerStoragePlanSnapshot,
+      address: BlockAddress,
+      storage: Container.ContainerStorage,
+      result: A,
+      changed: boolean,
+    ): Effect.Effect<WorldCommitPlanFragment<A>, ContainerStorageServiceFailure> => Effect.gen(function* () {
+      const expectedDimensions = changed
+        ? yield* expectedDimensionsFor([address.dimension], snapshot.expectedDimensions)
+        : []
+      return {
+        world: snapshot.world,
+        expectedRevision: snapshot.expectedRevision,
+        expectedDimensions,
+        changes: changed ? [{ ownerId: CONTAINER_STORAGE_REPLICATED_OWNER_ID, state: Container.snapshotContainerStorage(storage) }] : [],
+        result,
+        postCommitEvents: [],
+      }
+    })
+
+    const planBreakShulkerAt: ContainerStorageServiceApi['planBreakShulkerAt'] = (snapshot, address) => {
+      const outcome = Container.breakShulker(storageOf(snapshot.state), Container.worldContainerIdAt(address))
+      return planShulkerOutcome(snapshot, address, outcome.storage, outcome.result, Result.isSuccess(outcome.result))
+    }
+
+    const planPlaceShulkerAt: ContainerStorageServiceApi['planPlaceShulkerAt'] = (snapshot, address, item) => {
+      const outcome = Container.placeShulker(storageOf(snapshot.state), Container.worldContainerIdAt(address), item)
+      return planShulkerOutcome(snapshot, address, outcome.storage, outcome.result,
+        Result.isSuccess(outcome.result) && outcome.result.success._tag === 'Created')
+    }
 
     const planCreateContainerAt: ContainerStorageServiceApi['planCreateContainerAt'] = (snapshot, address, kind) =>
       Effect.flatMap(decodeContainerKind(kind), (validKind) => planCreateContainerWith(snapshot, address, validKind))
@@ -557,6 +647,24 @@ export const makeContainerStorageService = (): Effect.Effect<
     }
 
     return {
+      enderSnapshot: (ownerId) => Effect.map(coordinator.snapshot(enderStorageOwnerId(ownerId), EnderStorageSnapshotSchema), (snapshot) => snapshot.state),
+      transferEnderItem: (request) => Effect.gen(function* () {
+        const enderOwnerId = enderStorageOwnerId(request.playerOwnerId)
+        const ender = yield* coordinator.snapshot(enderOwnerId, EnderStorageSnapshotSchema)
+        const player = yield* coordinator.snapshot(request.playerOwnerId, PlayerStorageSnapshotSchema)
+        const outcome = Container.transferEnderItem(player.state, ender.state.slots, request)
+        if (outcome.result._tag === 'Transferred') {
+          yield* coordinator.commit({
+            expectedRevision: ender.revision,
+            expectedDimensions: [],
+            changes: [
+              { ownerId: enderOwnerId, state: { slots: outcome.slots } },
+              { ownerId: request.playerOwnerId, state: outcome.playerStorage },
+            ],
+          })
+        }
+        return outcome.result
+      }),
       snapshot: Effect.map(currentSnapshot(), (snapshot) =>
         Container.snapshotContainerStorage(storageOf(snapshot.state)),
       ),
@@ -566,6 +674,8 @@ export const makeContainerStorageService = (): Effect.Effect<
         Effect.map(currentSnapshot(), (snapshot) =>
           Container.findContainer(storageOf(snapshot.state), Container.worldContainerIdAt(address)) ?? null,
         ),
+      planBreakShulkerAt,
+      planPlaceShulkerAt,
       planCreateContainerAt,
       planCreateBonusChestAt,
       planTransferContainerItem,

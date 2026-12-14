@@ -35,6 +35,7 @@
 import { Context, Effect, Layer, Ref, Schema } from 'effect'
 import type { DeltaTimeSecs, FoodNutrition } from '@nerima-games/mc-kernel'
 import * as Vitals from '../domain/vitals.js'
+import type { StatisticsServiceApi } from './statistics-service.js'
 
 /**
  * The result of one blow.
@@ -150,6 +151,17 @@ export const makeVitalsService = (
     restore: (next) => Ref.set(state, Vitals.normaliseVitals(next)).pipe(Effect.asVoid),
     reset: Ref.set(state, Vitals.SPAWN_VITALS).pipe(Effect.asVoid),
   }))
+
+export const makeStatisticsTrackedVitalsService = (
+  statistics: StatisticsServiceApi,
+  initial: unknown = Vitals.SPAWN_VITALS,
+): Effect.Effect<VitalsServiceApi> => Effect.map(makeVitalsService(initial), (service) => ({
+  ...service,
+  damage: (blow) => Effect.uninterruptible(Effect.flatMap(service.damage(blow), (outcome) =>
+    outcome.died
+      ? Effect.as(Effect.orDie(statistics.recordDeath()), outcome)
+      : Effect.succeed(outcome))),
+}))
 
 export const VitalsServiceLayer = (
   initial: unknown = Vitals.SPAWN_VITALS,

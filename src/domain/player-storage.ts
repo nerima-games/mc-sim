@@ -136,7 +136,7 @@ const isValidStoredStack = (value: unknown): value is ContainerStoredStack => {
   const candidate = { item: value['item'], count: value['count'], components: value['components'] }
   if (!isItemStack(candidate) || !isItemType(candidate.item)) return false
   return Eq.isDamageableItemType(candidate.item)
-    ? candidate.count === 1 && Eq.isValidDurabilityForItem(candidate.item, durability)
+    ? candidate.count === 1 && Eq.isValidDurabilityForStack(candidate, durability)
     : durability === null
 }
 
@@ -165,7 +165,7 @@ export const withInventory = (
     const previousDurability = storage.inventoryDurability[index]
     if (previous !== undefined && itemStackEqualsIgnoringCount(previous, slot)) {
       if (Eq.isDamageableItemType(slot.item)) {
-        return Eq.isValidDurabilityForItem(slot.item, previousDurability)
+        return Eq.isValidDurabilityForStack(slot, previousDurability)
           ? Result.succeed(copyDurability(previousDurability))
           : Result.fail<InvalidInventoryDurability>({
               _tag: 'InvalidInventoryDurability', slotIndex: index, item: slot.item,
@@ -259,7 +259,7 @@ export const equipFromInventory = (
   if (occupied !== null) return { storage, result: { _tag: 'Occupied', item: occupied } }
 
   const storedDurability = storage.inventoryDurability[inventorySlot]
-  if (!Eq.isValidDurabilityForItem(stack.item, storedDurability)) {
+  if (!Eq.isValidDurabilityForStack(stack, storedDurability)) {
     return { storage, result: { _tag: 'InvalidDurability', item: stack } }
   }
   const item = Eq.equipmentItem(stack, storedDurability)
@@ -333,7 +333,7 @@ export const damageAt = (
   if (!Eq.isDamageableItemType(item.item)) {
     return { storage, result: { _tag: 'NotDamageable', item: { ...item, durability: null } } }
   }
-  if (!Eq.isValidDurabilityForItem(item.item, durability)) {
+  if (!Eq.isValidDurabilityForStack(item, durability)) {
     return { storage, result: { _tag: 'InvalidDurability', item } }
   }
   const applied = Math.min(amount, durability.current)
@@ -454,7 +454,7 @@ export const consumeAndDamageAt = (
   if (!Eq.isDamageableItemType(target.item)) {
     return { storage, result: { _tag: 'NotDamageable', item: target } }
   }
-  if (!Eq.isValidDurabilityForItem(target.item, targetDurability)) {
+  if (!Eq.isValidDurabilityForStack(target, targetDurability)) {
     return { storage, result: { _tag: 'InvalidDurability', item: target } }
   }
 
@@ -528,7 +528,7 @@ const validateInventorySlotEntry = (
   const stack = Inv.itemStack(candidate.item, candidate.count, { components: candidate.components })
   if (Result.isFailure(stack)) return { _tag: 'ItemStackFailure', error: stack.failure }
   if (Eq.isDamageableItemType(slot['item'])) {
-    if (!Eq.isValidDurabilityForItem(slot['item'], durability))
+    if (!Eq.isValidDurabilityForStack(stack.success, durability))
       return {
         _tag: 'Invalid',
         error: invalidError(
