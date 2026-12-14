@@ -713,7 +713,7 @@ export const transferEnderItem = (
   const outcome = transferContainerItem(playerStorage, storage, { ...request, containerId: id })
   const updated = outcome.containerStorage.containers[0]
   if (outcome.result._tag === 'Transferred' && updated === undefined)
-    throw new Error('Transferred ender storage is missing')
+    return { playerStorage, slots, result: { _tag: 'InvalidContainerStorage' } }
   return {
     playerStorage: outcome.playerStorage,
     slots: outcome.result._tag === 'Transferred' && updated !== undefined ? updated.slots : slots,
