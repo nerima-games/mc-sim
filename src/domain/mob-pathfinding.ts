@@ -198,10 +198,8 @@ const isCell = (value: unknown): value is MobPathCell =>
   Number.isSafeInteger(value['z'])
 
 const makeCell = (x: number, y: number, z: number): MobPathCell | undefined => {
-  const checked = Result.all([BlockAxis.result(x), BlockAxis.result(y), BlockAxis.result(z)])
-  if (Result.isFailure(checked)) return undefined
-  const [validX, validY, validZ] = checked.success
-  return { x: validX, y: validY, z: validZ }
+  const cell = { x, y, z }
+  return isCell(cell) ? cell : undefined
 }
 
 const offsetCell = (cell: MobPathCell, dx: number, dy: number, dz: number): MobPathCell | undefined =>
@@ -354,8 +352,10 @@ const hasSafeSupport = (cell: MobPathCell, profile: MobPathProfile, world: MobPa
   })
 }
 
-const canStand = (cell: MobPathCell, profile: MobPathProfile, world: MobPathWorldPort): boolean =>
-  isBodyClear(cell, profile, world) && hasSafeSupport(cell, profile, world)
+type SearchChecks = Readonly<{
+  isBodyClear: (cell: MobPathCell) => boolean
+  canStand: (cell: MobPathCell) => boolean
+}>
 
 const wallDirections = [
   { x: 0, z: -1 },
@@ -389,8 +389,7 @@ const climbStep = (
 
 const fallTransitionsFrom = (
   sameLevel: MobPathCell,
-  profile: MobPathProfile,
-  world: MobPathWorldPort,
+  checks: SearchChecks,
   settings: SearchSettings,
 ): ReadonlyArray<Transition> => {
   const transitions: Array<Transition> = []
@@ -400,12 +399,12 @@ const fallTransitionsFrom = (
     let descentIsClear = true
     for (let offset = 1; offset <= fall; offset += 1) {
       const descentCell = offsetCell(sameLevel, 0, -offset, 0)
-      if (descentCell === undefined || !isBodyClear(descentCell, profile, world)) {
+      if (descentCell === undefined || !checks.isBodyClear(descentCell)) {
         descentIsClear = false
         break
       }
     }
-    if (descentIsClear && canStand(landing, profile, world)) transitions.push(pathStep(landing, 'fall'))
+    if (descentIsClear && checks.canStand(landing)) transitions.push(pathStep(landing, 'fall'))
   }
   return transitions
 }
@@ -415,6 +414,7 @@ const transitionsFrom = (
   profile: MobPathProfile,
   world: MobPathWorldPort,
   settings: SearchSettings,
+  checks: SearchChecks,
 ): ReadonlyArray<Transition> => {
   const transitions: Array<Transition> = []
   const directions = [
@@ -427,20 +427,20 @@ const transitionsFrom = (
   for (const direction of directions) {
     const sameLevel = offsetCell(cell, direction.x, 0, direction.z)
     if (sameLevel === undefined) continue
-    if (canStand(sameLevel, profile, world)) transitions.push(pathStep(sameLevel, 'walk'))
+    if (checks.canStand(sameLevel)) transitions.push(pathStep(sameLevel, 'walk'))
 
     const canJump = profile.kind === 'spider' || (profile.kind === 'ground' && profile.canJump)
     if (canJump) {
       const stepUp = offsetCell(sameLevel, 0, 1, 0)
-      if (stepUp !== undefined && canStand(stepUp, profile, world)) transitions.push(pathStep(stepUp, 'jump'))
+      if (stepUp !== undefined && checks.canStand(stepUp)) transitions.push(pathStep(stepUp, 'jump'))
     }
 
-    transitions.push(...fallTransitionsFrom(sameLevel, profile, world, settings))
+    transitions.push(...fallTransitionsFrom(sameLevel, checks, settings))
   }
 
   if (profile.kind === 'spider') {
     const up = offsetCell(cell, 0, 1, 0)
-    if (up !== undefined && isBodyClear(up, profile, world)) {
+    if (up !== undefined && checks.isBodyClear(up)) {
       const wall = climbWall(up, profile, world) ?? climbWall(cell, profile, world)
       if (wall !== undefined) transitions.push(climbStep(up, wall))
     }
@@ -455,7 +455,27 @@ const searchPath = (
   settings: SearchSettings,
 ): MobPathOutcome => {
   const { start, goal, profile } = request
-  if (!isBodyClear(start, profile, world)) return { _tag: 'PathFailed', failure: { _tag: 'NoPath' } }
+  const bodyCache = new Map<PositionKey, boolean>()
+  const standCache = new Map<PositionKey, boolean>()
+  const checks: SearchChecks = {
+    isBodyClear: (cell) => {
+      const key = keyOf(cell)
+      const cached = bodyCache.get(key)
+      if (cached !== undefined) return cached
+      const value = isBodyClear(cell, profile, world)
+      bodyCache.set(key, value)
+      return value
+    },
+    canStand: (cell) => {
+      const key = keyOf(cell)
+      const cached = standCache.get(key)
+      if (cached !== undefined) return cached
+      const value = checks.isBodyClear(cell) && hasSafeSupport(cell, profile, world)
+      standCache.set(key, value)
+      return value
+    },
+  }
+  if (!checks.isBodyClear(start)) return { _tag: 'PathFailed', failure: { _tag: 'NoPath' } }
 
   const startKey = keyOf(start)
   const goalKey = keyOf(goal)
@@ -479,7 +499,7 @@ const searchPath = (
 
     closed.add(current.key)
     expandedNodes += 1
-    for (const next of transitionsFrom(current.cell, profile, world, settings)) {
+    for (const next of transitionsFrom(current.cell, profile, world, settings, checks)) {
       const nextKey = keyOf(next)
       if (closed.has(nextKey)) continue
       const nextG = current.g + 1 + Math.abs(next.y - current.cell.y)
