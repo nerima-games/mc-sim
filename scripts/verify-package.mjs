@@ -915,6 +915,21 @@ const expectedExports = [
   'worldCommitPlanSnapshotSchema',
   'worldContainerId',
   'worldContainerIdAt',
+  'EnderStorageSnapshotSchema',
+  'breakShulker',
+  'decodeEnderStorage',
+  'encodeEnderStorage',
+  'enderStorageOwnerId',
+  'enderStorageOwnerRegistration',
+  'isValidDurabilityForStack',
+  'makeStatisticsTrackedVitalsService',
+  'placeShulker',
+  'shulkerItemFromContainer',
+  'shulkerSlotsFromItem',
+  'statisticsEventPublisher',
+  'statisticsSaveRegistration',
+  'statisticsTickStage',
+  'transferEnderItem',
 ].sort()
 
 try {
