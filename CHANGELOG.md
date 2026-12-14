@@ -1,5 +1,26 @@
 # @nerima-games/mc-sim
 
+## 0.16.0
+
+### Minor Changes
+
+- Add the bonus chest contents and the operation that seeds them. `rollBonusChestSlots` rolls the ten stacks from a `bonus-chest:<seed>:<spawnX>:<spawnZ>` structure id, and `ContainerStorageService.createBonusChestAt` (with `planCreateBonusChestAt`) registers a filled chest at a block address. A chest that already exists is returned as `AlreadyExists` and left unchanged, so reloads and chunk regeneration never refill it. The container snapshot stays at version 3. Wiring the call into world creation stays with the host.
+  
+  Updates `@nerima-games/mc-worldgen` to 0.10.0, which changes generated ocean kelp and seagrass for every seed.
+
+- - Add player-owned ender storage, shulker item conversion, and statistics integration helpers.
+  - Add `ShulkerNestingForbidden` to container transfer and move results, and reject shulker boxes inside shulker boxes.
+  - Add four required members to `ContainerStorageServiceApi` for ender access and shulker planning.
+  - Accept a matching `components.maxDamage` in `isValidDurabilityForStack`.
+
+- Return effects for the four potion variants that brewing can produce but drinking rejected: swiftness II (Speed II, 90 s), extended swiftness (Speed I, 480 s), healing (Instant Health, 4 HP), and healing II (Instant Health II, 8 HP).
+  
+  `PotionEffectApplication` gains an `instant_health` variant. Instant effects carry `durationSecs: 0`, matching the kernel effect name and the status-effect application shape used by mx-gameplay. The persistent variants keep the one-second minimum of `FixedDurationSecs`. Consumers that treat a drink outcome only as a persistent effect need a follow-up before adopting this version. mx-gameplay's drink path must route `instant_health` to its instant-effect processing so the bottle is still consumed and the heal is applied.
+
+### Patch Changes
+
+- Speed up mob pathfinding while preserving search results.
+
 ## 0.15.0
 
 ### Minor Changes
