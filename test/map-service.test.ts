@@ -50,6 +50,65 @@ describe('map service', () => {
     if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
   }))
 
+  it.effect('allocates distinct IDs for concurrent requests', () => Effect.gen(function* () {
+    const service = yield* makeMapService(empty, () => null)
+    const results = yield* Effect.all(
+      Array.from({ length: 128 }, () => Effect.result(service.create(location(0, 0)))),
+      { concurrency: 'unbounded' },
+    )
+    const ids = results.filter(Result.isSuccess).map((result) => result.success)
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(results.every((result) => Result.isSuccess(result) || result.failure.kind === 'conflict')).toBe(true)
+    expect((yield* service.snapshot).maps).toHaveLength(ids.length)
+  }))
+
+  it.effect('rejects invalid locations, missing maps and failed surface reads', () => Effect.gen(function* () {
+    const surface: MapSurfacePort = { readColumn: () => Effect.fail({ kind: 'unavailable' }) }
+    const service = yield* makeMapService(surface, () => 1)
+    expect(Result.isFailure(yield* Effect.result(service.create(null as never)))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.create({ ...location(0, 0), position: null } as never)))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.create(location(Number.MAX_SAFE_INTEGER, 0))))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.get(MapId(1))))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.explore(MapId(0), location(0, 0))))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.explore(MapId(1), location(0, 0))))).toBe(true)
+    const id = yield* service.create(location(0, 0))
+    const before = yield* service.snapshot
+    const result = yield* Effect.result(service.explore(id, location(0, 0)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+    expect(yield* service.snapshot).toEqual(before)
+  }))
+
+  it.effect('rejects invalid colors without installing partial exploration', () => Effect.gen(function* () {
+    const surface: MapSurfacePort = { readColumn: () => Effect.succeed({ kind: 'surface', y: BlockAxis(64), block: BlockId(1) }) }
+    const service = yield* makeMapService(surface, () => 256)
+    const id = yield* service.create(location(0, 0))
+    const before = yield* service.snapshot
+    const result = yield* Effect.result(service.explore(id, location(0, 0)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('invalid')
+    expect(yield* service.snapshot).toEqual(before)
+  }))
+
+  it.effect('does not paint columns without a mapped color', () => Effect.gen(function* () {
+    const surface: MapSurfacePort = { readColumn: () => Effect.succeed({ kind: 'surface', y: BlockAxis(64), block: BlockId(1) }) }
+    const service = yield* makeMapService(surface, () => null)
+    const id = yield* service.create(location(0, 0))
+    yield* service.explore(id, location(0, 0))
+    expect((yield* service.get(id)).pixels.every((pixel) => pixel === null)).toBe(true)
+  }))
+
+  it.effect('rejects a restored map whose sampled coordinates overflow', () => Effect.gen(function* () {
+    const service = yield* makeMapService(empty, () => null)
+    const id = yield* service.create(location(0, 0))
+    const snapshot = yield* service.snapshot
+    const map = snapshot.maps[0]!
+    yield* service.restore({ ...snapshot, maps: [{ ...map, center: { x: Number.MIN_SAFE_INTEGER, z: 0 }, scale: 4 }] })
+    const result = yield* Effect.result(service.explore(id, location(Number.MIN_SAFE_INTEGER, 0)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('invalid')
+  }))
+
   it.effect('retries conflicts at most three times without publishing explored pixels', () => Effect.gen(function* () {
     let service: MapServiceApi
     let reads = 0

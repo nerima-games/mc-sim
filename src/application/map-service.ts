@@ -1,7 +1,7 @@
 import { BlockAxis, isDimension, MapId } from '@nerima-games/mc-kernel'
 import type { Dimension, MapId as MapIdValue, Position } from '@nerima-games/mc-kernel'
-import { Effect, Ref } from 'effect'
-import { decodeMapLedger, MAP_PIXELS, MAP_SIDE, MAX_MAPS, snapshotMapLedger, viewMap } from '../domain/map-data.js'
+import { Effect, Ref, Result } from 'effect'
+import { decodeMapLedger, MAP_PIXELS, MAP_SIDE, MAX_MAPS, MapPixels, snapshotMapLedger, viewMap } from '../domain/map-data.js'
 import type { MapLedger, MapRecord, MapSnapshot, MapView } from '../domain/map-data.js'
 import type { MapColorPort, MapSurfacePort } from '../domain/map-surface.js'
 
@@ -30,32 +30,31 @@ const validLocation = (input: MapLocation): boolean =>
 const outsideMap = (x: number, z: number): boolean => x < 0 || x >= MAP_SIDE || z < 0 || z >= MAP_SIDE
 
 export const makeMapService = (surface: MapSurfacePort, color: MapColorPort): Effect.Effect<MapServiceApi> =>
-  Effect.map(Ref.make<State>({ generation: 0, ledger: { nextId: 1, maps: [] } }), (state) => {
+  Effect.map(Ref.make<State>({ generation: 0, ledger: { nextId: MapId(1), maps: [] } }), (state) => {
     const commit = (expected: number, ledger: MapLedger): Effect.Effect<boolean> =>
       Ref.modify(state, (current): [boolean, State] => current.generation === expected
         ? [true, { generation: current.generation + 1, ledger }]
         : [false, current])
 
-    const create = (input: MapLocation): Effect.Effect<MapIdValue, MapError> => Effect.gen(function* () {
-      if (!validLocation(input)) return yield* Effect.fail(invalid)
-      for (let attempt = 0; attempt <= 3; attempt++) {
-        const current = yield* Ref.get(state)
+    const create = (input: MapLocation): Effect.Effect<MapIdValue, MapError> => {
+      if (!validLocation(input)) return Effect.fail(invalid)
+      const center = {
+        x: Math.floor((input.position.x + 64) / MAP_SIDE) * MAP_SIDE + MAP_SIDE / 2 - 64,
+        z: Math.floor((input.position.z + 64) / MAP_SIDE) * MAP_SIDE + MAP_SIDE / 2 - 64,
+      }
+      if (!Number.isSafeInteger(center.x - 64) || !Number.isSafeInteger(center.x + 63) ||
+          !Number.isSafeInteger(center.z - 64) || !Number.isSafeInteger(center.z + 63)) return Effect.fail(invalid)
+      return Ref.modify(state, (current): [Result.Result<MapIdValue, MapError>, State] => {
         if (current.ledger.maps.length >= MAX_MAPS || current.ledger.nextId >= Number.MAX_SAFE_INTEGER) {
-          return yield* Effect.fail(unavailable)
+          return [Result.fail(unavailable), current]
         }
         const id = MapId(current.ledger.nextId)
-        const center = {
-          x: Math.floor((input.position.x + 64) / MAP_SIDE) * MAP_SIDE + MAP_SIDE / 2 - 64,
-          z: Math.floor((input.position.z + 64) / MAP_SIDE) * MAP_SIDE + MAP_SIDE / 2 - 64,
-        }
-        if (!Number.isSafeInteger(center.x - 64) || !Number.isSafeInteger(center.x + 63) ||
-            !Number.isSafeInteger(center.z - 64) || !Number.isSafeInteger(center.z + 63)) return yield* Effect.fail(invalid)
-        const map: MapRecord = { id, dimension: input.dimension, center, scale: 0, pixels: new Uint8Array(MAP_PIXELS) }
-        const ledger = { nextId: current.ledger.nextId + 1, maps: [...current.ledger.maps, map] }
-        if (yield* commit(current.generation, ledger)) return id
-      }
-      return yield* Effect.fail(conflict)
-    })
+        const map: MapRecord = { id, dimension: input.dimension,
+          center: { x: BlockAxis(center.x), z: BlockAxis(center.z) }, scale: 0, pixels: MapPixels(new Uint8Array(MAP_PIXELS)) }
+        const ledger = { nextId: MapId(current.ledger.nextId + 1), maps: [...current.ledger.maps, map] }
+        return [Result.succeed(id), { generation: current.generation + 1, ledger }]
+      }).pipe(Effect.flatMap(Effect.fromResult))
+    }
 
     const explore = (id: MapIdValue, input: MapLocation): Effect.Effect<void, MapError> => Effect.gen(function* () {
       if (!MapId.is(id) || id < 1 || !validLocation(input)) return yield* Effect.fail(invalid)
@@ -85,7 +84,7 @@ export const makeMapService = (surface: MapSurfacePort, color: MapColorPort): Ef
             pixels[z * MAP_SIDE + x] = palette
           }
         }
-        const maps = current.ledger.maps.map((entry) => entry.id === id ? { ...entry, pixels } : entry)
+        const maps = current.ledger.maps.map((entry) => entry.id === id ? { ...entry, pixels: MapPixels(pixels) } : entry)
         if (yield* commit(current.generation, { ...current.ledger, maps })) return
       }
       return yield* Effect.fail(conflict)
