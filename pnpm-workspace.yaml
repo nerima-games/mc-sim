@@ -6,7 +6,8 @@ overrides:
   launch-editor: 2.14.2
   shell-quote: 1.11.0
   source-map-js: 1.2.2
-  vite: 7.3.7
+  vite: 8.3.8
+  semver: '>=7.8.6'
   # GHSA-2v37-7h3g-55p8: nanoid <3.3.18 custom generators can loop
   # indefinitely when size is zero. Reached transitively through
   # @effect/vitest > vitest > vite > postcss > nanoid (Vitest 5.0.5).
