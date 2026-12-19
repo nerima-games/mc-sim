@@ -1,0 +1,70 @@
+import { describe, expect, it } from '@effect/vitest'
+import { BlockAxis, BlockId, MapId, PositionAxis } from '@nerima-games/mc-kernel'
+import { Effect, Result } from 'effect'
+import { makeMapService } from '../src/application/map-service'
+import type { MapServiceApi } from '../src/application/map-service'
+import type { MapSurfacePort } from '../src/domain/map-surface'
+
+const location = (x: number, z: number) => ({ dimension: 'overworld' as const,
+  position: { x: PositionAxis(x), y: PositionAxis(64), z: PositionAxis(z) } })
+const empty: MapSurfacePort = { readColumn: () => Effect.succeed({ kind: 'unloaded' }) }
+
+describe('map service', () => {
+  it.effect('explores loaded columns, retains unexplored pixels and shares IDs', () => Effect.gen(function* () {
+    const surface: MapSurfacePort = { readColumn: (_dimension, x, z) => Effect.succeed(
+      x === -1 && z === -1 ? { kind: 'surface', y: BlockAxis(64), block: BlockId(1) } :
+        x === -2 && z === -1 ? { kind: 'empty' } : { kind: 'unloaded' },
+    ) }
+    const service = yield* makeMapService(surface, () => 7)
+    const id = yield* service.create(location(-1, -1))
+    yield* service.explore(id, location(-1, -1))
+    const first = yield* service.get(id)
+    const copy = yield* service.get(MapId(id))
+    expect(first.center).toEqual({ x: 0, z: 0 })
+    expect(first.pixels.filter((pixel) => pixel === 7)).toHaveLength(1)
+    expect(first.pixels).toEqual(copy.pixels)
+    expect(first.pixels.filter((pixel) => pixel === null)).toHaveLength(16383)
+    const snapshot = yield* service.snapshot
+    const restored = yield* makeMapService(empty, () => null)
+    yield* restored.restore(snapshot)
+    expect(yield* restored.get(id)).toEqual(first)
+  }))
+
+  it.effect('rejects invalid input and restores atomically', () => Effect.gen(function* () {
+    const service = yield* makeMapService(empty, () => null)
+    const id = yield* service.create(location(1, 1))
+    const before = yield* service.snapshot
+    expect(Result.isFailure(yield* Effect.result(service.restore({ ...before, version: 2 })))).toBe(true)
+    expect(yield* service.snapshot).toEqual(before)
+    expect(Result.isFailure(yield* Effect.result(service.explore(id, { ...location(1, 1), dimension: 'nether' })))).toBe(true)
+    expect(Result.isFailure(yield* Effect.result(service.get(MapId(0))))).toBe(true)
+    yield* service.explore(id, location(1000, 1000))
+    expect(yield* service.snapshot).toEqual(before)
+  }))
+
+  it.effect('returns unavailable at the world map limit', () => Effect.gen(function* () {
+    const service = yield* makeMapService(empty, () => null)
+    for (let index = 0; index < 1024; index++) yield* service.create(location(0, 0))
+    const result = yield* Effect.result(service.create(location(0, 0)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+  }))
+
+  it.effect('retries conflicts at most three times without publishing explored pixels', () => Effect.gen(function* () {
+    let service: MapServiceApi
+    let reads = 0
+    const surface: MapSurfacePort = { readColumn: () => Effect.gen(function* () {
+      if (reads++ % 12851 === 0) {
+        yield* service.create(location(0, 0)).pipe(Effect.mapError(() => ({ kind: 'unavailable' } as const)))
+      }
+      return { kind: 'unloaded' } as const
+    }) }
+    service = yield* makeMapService(surface, () => 1)
+    const id = yield* service.create(location(0, 0))
+    const result = yield* Effect.result(service.explore(id, location(0, 0)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('conflict')
+    expect(reads).toBe(4 * 12851)
+    expect((yield* service.get(id)).pixels.every((pixel) => pixel === null)).toBe(true)
+  }))
+})
