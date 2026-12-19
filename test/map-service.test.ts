@@ -42,6 +42,36 @@ describe('map service', () => {
     expect(yield* service.snapshot).toEqual(before)
   }))
 
+  it.effect('explores pixels near a player just outside the map', () => Effect.gen(function* () {
+    const surface: MapSurfacePort = { readColumn: (_dimension, x, z) => Effect.succeed(
+      x === 63 && z === 0 ? { kind: 'surface', y: BlockAxis(64), block: BlockId(1) } : { kind: 'unloaded' },
+    ) }
+    const service = yield* makeMapService(surface, () => 7)
+    const id = yield* service.create(location(0, 0))
+    yield* service.explore(id, location(64, 0))
+    expect((yield* service.get(id)).pixels[64 * 128 + 127]).toBe(7)
+  }))
+
+  it.effect('does not read or advance the generation when the circle misses the map', () => Effect.gen(function* () {
+    let service: MapServiceApi
+    let reads = 0
+    let id: MapId
+    const surface: MapSurfacePort = { readColumn: () => Effect.gen(function* () {
+      if (reads++ === 0) {
+        const before = yield* service.snapshot
+        yield* service.explore(id, location(129, 0)).pipe(Effect.mapError(() => ({ kind: 'unavailable' } as const)))
+        yield* service.explore(id, location(110, 110)).pipe(Effect.mapError(() => ({ kind: 'unavailable' } as const)))
+        expect(reads).toBe(1)
+        expect(yield* service.snapshot).toEqual(before)
+      }
+      return { kind: 'unloaded' } as const
+    }) }
+    service = yield* makeMapService(surface, () => null)
+    id = yield* service.create(location(0, 0))
+    yield* service.explore(id, location(0, 0))
+    expect(reads).toBe(12851)
+  }))
+
   it.effect('returns unavailable at the world map limit', () => Effect.gen(function* () {
     const service = yield* makeMapService(empty, () => null)
     for (let index = 0; index < 1024; index++) yield* service.create(location(0, 0))

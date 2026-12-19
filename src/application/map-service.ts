@@ -27,7 +27,11 @@ const validLocation = (input: MapLocation): boolean =>
   Number.isFinite(input.position.x) && Number.isFinite(input.position.y) && Number.isFinite(input.position.z) &&
   Number.isSafeInteger(Math.floor(input.position.x)) && Number.isSafeInteger(Math.floor(input.position.z))
 
-const outsideMap = (x: number, z: number): boolean => x < 0 || x >= MAP_SIDE || z < 0 || z >= MAP_SIDE
+const missesMap = (x: number, z: number): boolean => {
+  const nearestX = Math.max(0, Math.min(MAP_SIDE - 1, x))
+  const nearestZ = Math.max(0, Math.min(MAP_SIDE - 1, z))
+  return (x - nearestX) ** 2 + (z - nearestZ) ** 2 > 64 ** 2
+}
 
 export const makeMapService = (surface: MapSurfacePort, color: MapColorPort): Effect.Effect<MapServiceApi> =>
   Effect.map(Ref.make<State>({ generation: 0, ledger: { nextId: MapId(1), maps: [] } }), (state) => {
@@ -66,7 +70,7 @@ export const makeMapService = (surface: MapSurfacePort, color: MapColorPort): Ef
         const width = 2 ** map.scale
         const playerX = Math.floor((input.position.x - map.center.x) / width) + MAP_SIDE / 2
         const playerZ = Math.floor((input.position.z - map.center.z) / width) + MAP_SIDE / 2
-        if (outsideMap(playerX, playerZ)) return
+        if (missesMap(playerX, playerZ)) return
         const pixels = map.pixels.slice()
         for (let z = Math.max(0, playerZ - 64); z <= Math.min(MAP_SIDE - 1, playerZ + 64); z++) {
           for (let x = Math.max(0, playerX - 64); x <= Math.min(MAP_SIDE - 1, playerX + 64); x++) {
