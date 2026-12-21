@@ -1,5 +1,19 @@
 # @nerima-games/mc-sim
 
+## 0.17.0
+
+### Minor Changes
+
+- Publish the map ledger and world spawn APIs, including their snapshot schemas, from the package root. Legacy v3 save migration restores the world spawn as unknown when a world spawn registration is supplied.
+
+### Patch Changes
+
+- Add a persistent world spawn service with an explicit unknown state.
+
+- Add a persistent map ledger and exploration service.
+
+- Update vulnerable Vite and semver dependencies.
+
 ## 0.16.0
 
 ### Minor Changes
