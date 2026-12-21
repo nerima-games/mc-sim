@@ -930,6 +930,22 @@ const expectedExports = [
   'statisticsSaveRegistration',
   'statisticsTickStage',
   'transferEnderItem',
+  'MAP_SIDE',
+  'MAP_PIXELS',
+  'MAX_MAPS',
+  'MapColor',
+  'EncodedMapPixels',
+  'MapPixels',
+  'snapshotMapLedger',
+  'decodeMapLedger',
+  'MapSnapshotSchema',
+  'viewMap',
+  'makeMapService',
+  'isWorldSpawn',
+  'unknownWorldSpawnSnapshot',
+  'decodeWorldSpawnSnapshot',
+  'WorldSpawnSnapshotSchema',
+  'makeWorldSpawnService',
 ].sort()
 
 try {
