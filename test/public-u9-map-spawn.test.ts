@@ -3,10 +3,11 @@ import {
   PositionAxis,
   SaveSliceIdSchema,
   SaveVersionSchema,
+  WorldIdSchema,
   itemStackFromUnknown,
 } from '@nerima-games/mc-kernel'
 import type { SaveSliceRegistration } from '@nerima-games/mc-kernel/domain/save-slices'
-import { Effect, Result, Schema } from 'effect'
+import { Effect, Layer, Result, Schema } from 'effect'
 import * as PublicApi from '../src/index.js'
 import type * as PublicApiTypes from '../src/index.js'
 import {
@@ -15,11 +16,16 @@ import {
   MapColor,
   MapPixels,
   MapSnapshotSchema,
+  MapLedgerSchema,
+  ReplicatedOwnerIdSchema,
+  WorldCommitCoordinator,
   WorldSpawnSnapshotSchema,
   decodeMapLedger,
   decodeWorldSpawnSnapshot,
   isWorldSpawn,
   makeMapService,
+  makeMapLedgerRegistration,
+  makeWorldCommitCoordinator,
   makeWorldSpawnService,
   migrateSimulationSaveV3,
   snapshotMapLedger,
@@ -70,8 +76,10 @@ const u9RuntimeExports = [
   'snapshotMapLedger',
   'decodeMapLedger',
   'MapSnapshotSchema',
+  'MapLedgerSchema',
   'viewMap',
   'makeMapService',
+  'makeMapLedgerRegistration',
   'isWorldSpawn',
   'unknownWorldSpawnSnapshot',
   'decodeWorldSpawnSnapshot',
@@ -99,14 +107,20 @@ describe('U9 public API integration', () => {
   })
 
   it.effect('creates and snapshots a map through the root barrel', () => Effect.gen(function* () {
-    const service = yield* makeMapService({ readColumn: () => Effect.succeed({ kind: 'unloaded' }) }, () => null)
-    const id = yield* service.create({ dimension: 'overworld', position: position(0, 64, 0) })
-    const view = yield* service.get(id)
+    const ownerId = Schema.decodeUnknownSync(ReplicatedOwnerIdSchema)('test:public-maps')
+    const world = Schema.decodeUnknownSync(WorldIdSchema)('public-map-world')
+    const coordinator = yield* makeWorldCommitCoordinator({ world, owners: [Result.getOrThrow(makeMapLedgerRegistration(ownerId))] })
+    const layer = Layer.succeed(WorldCommitCoordinator, coordinator)
+    const service = yield* makeMapService(ownerId, { readColumn: () => Effect.succeed({ kind: 'unloaded' }) }, () => null)
+    const current = yield* coordinator.snapshot(ownerId, MapLedgerSchema)
+    const plan = yield* service.planCreate({ world, expectedRevision: current.revision, expectedDimensions: [], state: current.state }, { dimension: 'overworld', position: position(0, 64, 0) })
+    yield* coordinator.commit({ expectedRevision: plan.expectedRevision, expectedDimensions: plan.expectedDimensions, changes: plan.changes })
+    const view = yield* Effect.provide(service.get(plan.result), layer)
     expect(view.center).toEqual({ x: 0, z: 0 })
     expect(view.pixels).toHaveLength(MAP_PIXELS)
     expect(view.pixels.every((pixel) => pixel === null)).toBe(true)
 
-    const snapshot = yield* service.snapshot
+    const snapshot = yield* Effect.provide(service.snapshot, layer)
     const ledger = decodeMapLedger(snapshot)
     expect(ledger).not.toBeNull()
     if (ledger !== null) {
