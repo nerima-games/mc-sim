@@ -4,7 +4,7 @@ import { Effect, Layer, Result, Schema } from 'effect'
 import { makeMapLedgerRegistration, makeMapService } from '../src/application/map-service'
 import { PlayerStorageSnapshotSchema } from '../src/application/container-service'
 import { ReplicatedOwnerIdSchema } from '../src/application/replicated-state'
-import { makeWorldCommitCoordinator, WorldCommitCoordinator } from '../src/application/world-commit-coordinator'
+import { makeWorldCommitCoordinator, ReplicatedOwnerUnknown, WorldCommitCoordinator } from '../src/application/world-commit-coordinator'
 import { mergeWorldCommitPlans } from '../src/application/world-commit-plan'
 import { MAP_PIXELS, MAX_MAPS, MapLedgerSchema, MapPixels, snapshotMapLedger } from '../src/domain/map-data'
 import type { MapLedger } from '../src/domain/map-data'
@@ -178,6 +178,74 @@ describe('map service', () => {
     expect(Result.isFailure(yield* Effect.result(invalidColor.planExplore(before, id, location(-1, -1))))).toBe(true)
     expect((yield* mapSnapshot(f.coordinator)).state).toEqual(before.state)
   }))
+
+  it.effect('does not paint unmapped colors or advance the revision', () => Effect.gen(function* () {
+    const f = yield* fixture(surface, () => null)
+    const id = yield* create(f)
+    const revision = yield* f.coordinator.revision
+    yield* Effect.provide(f.service.explore(id, location(-1, -1)), f.layer)
+    expect(yield* f.coordinator.revision).toBe(revision)
+    expect((yield* Effect.provide(f.service.get(id), f.layer)).pixels.every((pixel) => pixel === null)).toBe(true)
+  }))
+
+  it.effect('reports unavailable when exploration cannot read its owner', () => Effect.gen(function* () {
+    const f = yield* fixture(surface, () => 7)
+    const id = yield* create(f)
+    const missingOwner = Schema.decodeUnknownSync(ReplicatedOwnerIdSchema)('test:missing-maps')
+    const missing = yield* makeMapService(missingOwner, surface, () => 7)
+    const result = yield* Effect.result(Effect.provide(missing.explore(id, location(-1, -1)), f.layer))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+  }))
+
+  it.effect('reports unavailable when get cannot read its owner', () => Effect.gen(function* () {
+    const f = yield* fixture()
+    const missingOwner = Schema.decodeUnknownSync(ReplicatedOwnerIdSchema)('test:missing-maps')
+    const missing = yield* makeMapService(missingOwner, empty, () => null)
+    const result = yield* Effect.result(Effect.provide(missing.get(MapId(1)), f.layer))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+  }))
+
+  it.effect('reports unavailable when snapshot cannot read its owner', () => Effect.gen(function* () {
+    const f = yield* fixture()
+    const missingOwner = Schema.decodeUnknownSync(ReplicatedOwnerIdSchema)('test:missing-maps')
+    const missing = yield* makeMapService(missingOwner, empty, () => null)
+    const result = yield* Effect.result(Effect.provide(missing.snapshot, f.layer))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+  }))
+
+  it.effect('rejects an invalid map ID before reading its owner', () => Effect.gen(function* () {
+    const f = yield* fixture()
+    const invalidId = yield* Effect.result(Effect.provide(f.service.get(MapId(0)), f.layer))
+    expect(Result.isFailure(invalidId)).toBe(true)
+    if (Result.isFailure(invalidId)) expect(invalidId.failure.kind).toBe('invalid')
+  }))
+
+  it.effect('reports a non-retryable commit failure without publishing pixels', () => Effect.gen(function* () {
+    const f = yield* fixture(surface, () => 7)
+    const id = yield* create(f)
+    const failing = { ...f.coordinator, commit: () => Effect.fail(new ReplicatedOwnerUnknown({ ownerId: mapsOwner })) }
+    const before = yield* mapSnapshot(f.coordinator)
+    const result = yield* Effect.result(Effect.provide(f.service.explore(id, location(-1, -1)), Layer.succeed(WorldCommitCoordinator, failing)))
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure.kind).toBe('unavailable')
+    expect((yield* mapSnapshot(f.coordinator)).state).toEqual(before.state)
+  }))
+
+  it('rejects malformed in-memory map records at the owner boundary', () => {
+    const record = { id: 1, dimension: 'overworld', center: { x: 0, z: 0 }, scale: 0, pixels: new Uint8Array(MAP_PIXELS) }
+    const invalidRecords = [
+      null, { ...record, id: 0 }, { ...record, dimension: 'invalid' },
+      { ...record, center: null }, { ...record, scale: 5 },
+      { ...record, pixels: [] }, { ...record, pixels: new Uint8Array(1) },
+    ]
+    for (const map of invalidRecords) {
+      expect(Result.isFailure(Schema.decodeUnknownResult(MapLedgerSchema)({ nextId: 2, maps: [map] }))).toBe(true)
+    }
+    expect(Result.isFailure(Schema.decodeUnknownResult(MapLedgerSchema)({ nextId: 2, maps: [record, record] }))).toBe(true)
+  })
 
   it.effect('explores a column near a player outside the map', () => Effect.gen(function* () {
     const edge: MapSurfacePort = { readColumn: (_dimension, x, z) => Effect.succeed(
