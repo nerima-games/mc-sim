@@ -159,6 +159,10 @@ describe('U9 public API integration', () => {
       },
     }
 
+    const recordedSpawn = { dimension: 'overworld' as const, position: position(0.5, 72, -12.25) }
+    yield* worldSpawn.recordGeneratedSpawn(recordedSpawn)
+    expect(yield* worldSpawn.getWorldSpawn()).toEqual(recordedSpawn)
+
     yield* migrateSimulationSaveV3(legacySave, registrations, () => Effect.void)
 
     expect(restored.map(([id]) => id)).toEqual(['player', 'time', 'inventory', 'statistics'])
