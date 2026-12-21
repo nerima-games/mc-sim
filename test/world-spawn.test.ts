@@ -87,6 +87,17 @@ describe('world spawn service', () => {
     expect(yield* service.snapshot).toEqual(knownSnapshot)
   }))
 
+  it.effect('validates the generated spawn when the effect runs, not when it is built', () => Effect.gen(function* () {
+    const service = yield* makeWorldSpawnService()
+    const mutable = { dimension: 'overworld' as const, position: position(0.5, 72, -12.25) }
+    const pending = service.recordGeneratedSpawn(mutable)
+    mutable.position.x = NaN as typeof mutable.position.x
+    const result = yield* Effect.result(pending)
+    expect(Result.isFailure(result)).toBe(true)
+    if (Result.isFailure(result)) expect(result.failure).toEqual({ kind: 'invalid' })
+    expect(yield* service.snapshot).toEqual({ version: 1, kind: 'unknown' })
+  }))
+
   it.effect('accepts exactly one of concurrent generated spawns', () => Effect.gen(function* () {
     const service = yield* makeWorldSpawnService()
     const candidates = Array.from({ length: 16 }, (_, index): WorldSpawn => ({

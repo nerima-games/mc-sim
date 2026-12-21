@@ -31,14 +31,15 @@ export const makeWorldSpawnService = (): Effect.Effect<WorldSpawnServiceApi> =>
   Effect.map(Ref.make<WorldSpawnSnapshot>(unknownWorldSpawnSnapshot()), (state) => ({
     getWorldSpawn: () => Effect.flatMap(Ref.get(state), (current) =>
       current.kind === 'unknown' ? Effect.fail(unavailable) : Effect.succeed(copySpawn(current))),
-    recordGeneratedSpawn: (spawn) => {
+    recordGeneratedSpawn: (spawn) => Effect.suspend((): Effect.Effect<void, WorldSpawnError> => {
       if (!isWorldSpawn(spawn)) return Effect.fail(invalid)
+      const snapshot = knownSnapshot(spawn)
       return Effect.flatMap(
         Ref.modify(state, (current): readonly [boolean, WorldSpawnSnapshot] =>
-          current.kind === 'unknown' ? [true, knownSnapshot(spawn)] : [false, current]),
+          current.kind === 'unknown' ? [true, snapshot] : [false, current]),
         (recorded) => recorded ? Effect.void : Effect.fail(conflict),
       )
-    },
+    }),
     snapshot: Effect.flatMap(Ref.get(state), (current) =>
       current.kind === 'unknown' ? Effect.succeed(unknownWorldSpawnSnapshot()) : Effect.succeed(knownSnapshot(current))),
     restore: (value) => {
