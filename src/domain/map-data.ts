@@ -104,6 +104,20 @@ const validCenter = (value: unknown): value is { x: BlockAxisValue; z: BlockAxis
 const validScale = (value: unknown): value is MapScale =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 4
 
+export const MapLedgerSchema: Schema.Codec<MapLedger, unknown> = Schema.declare((value: unknown): value is MapLedger => {
+  if (!isRecord(value) || typeof value['nextId'] !== 'number' || !Number.isSafeInteger(value['nextId']) ||
+      value['nextId'] < 1 || !Array.isArray(value['maps']) || value['maps'].length > MAX_MAPS) return false
+  const ids = new Set<number>()
+  for (const entry of value['maps']) {
+    if (!isRecord(entry) || typeof entry['id'] !== 'number' || !MapId.is(entry['id']) ||
+        entry['id'] < 1 || entry['id'] >= value['nextId'] || ids.has(entry['id']) ||
+        !isDimension(entry['dimension']) || !validCenter(entry['center']) || !validScale(entry['scale']) ||
+        !(entry['pixels'] instanceof Uint8Array) || entry['pixels'].length !== MAP_PIXELS) return false
+    ids.add(entry['id'])
+  }
+  return true
+})
+
 export const decodeMapLedger = (value: unknown): MapLedger | null => {
   if (!isRecord(value) || value['version'] !== 1 || typeof value['nextId'] !== 'number' ||
       !Number.isSafeInteger(value['nextId']) || value['nextId'] < 1 ||
