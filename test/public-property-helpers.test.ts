@@ -191,6 +191,8 @@ const opaqueSchemaInputProviders: Readonly<Record<string, () => unknown>> = {
     actual: 1,
   }),
   WitherStepFailureSchema: () => brandError,
+  MapSnapshotSchema: () => ({ version: 1, nextId: 1, maps: [] }),
+  WorldSpawnSnapshotSchema: () => ({ version: 1, kind: 'unknown' }),
 }
 
 const opaqueDeclarationCandidates: ReadonlyArray<unknown> = [

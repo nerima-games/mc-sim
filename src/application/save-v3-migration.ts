@@ -11,6 +11,7 @@ import {
 } from '@nerima-games/mc-save'
 import { Effect, Exit, Schema } from 'effect'
 import { LegacySimulationSaveV3Schema } from '../domain/save-data.js'
+import { unknownWorldSpawnSnapshot } from '../domain/world-spawn.js'
 
 type V3Registration<RestoreError, Requirements> = SaveSliceRegistration<Schema.Codec<any, any>, RestoreError, Requirements>
 
@@ -19,6 +20,8 @@ export type SimulationSaveV3Registrations<RestoreError, Requirements> = Readonly
   time: V3Registration<RestoreError, Requirements>
   inventory: V3Registration<RestoreError, Requirements>
   statistics: V3Registration<RestoreError, Requirements>
+  /** A legacy v3 save has no world spawn, so a supplied world spawn slice restores unknown. */
+  worldSpawn?: V3Registration<RestoreError, Requirements>
 }>
 
 type V3RestoreError =
@@ -94,19 +97,30 @@ export const migrateSimulationSaveV3 = <RestoreError, Requirements>(
     const encodedTime = yield* encodeSlice(registrations.time, time)
     const encodedInventory = yield* encodeSlice(registrations.inventory, inventory)
     const encodedStatistics = yield* encodeSlice(registrations.statistics, statistics)
+    const worldSpawn = registrations.worldSpawn
+    const encodedWorldSpawn = worldSpawn === undefined
+      ? undefined
+      : yield* encodeSlice(worldSpawn, unknownWorldSpawnSnapshot())
 
+    const encodedSlices = [
+      encodedPlayer,
+      encodedTime,
+      encodedInventory,
+      encodedStatistics,
+      ...(encodedWorldSpawn === undefined ? [] : [encodedWorldSpawn]),
+    ]
     const bundle: Record<SaveSliceId, EncodedSlice> = Object.create(null)
-    bundle[encodedPlayer[0]] = encodedPlayer[1]
-    bundle[encodedTime[0]] = encodedTime[1]
-    bundle[encodedInventory[0]] = encodedInventory[1]
-    bundle[encodedStatistics[0]] = encodedStatistics[1]
+    for (const [id, encoded] of encodedSlices) bundle[id] = encoded
 
-    return yield* restoreSaveBundle(bundle, [
+    const slices = [
       registrations.player,
       registrations.time,
       registrations.inventory,
       registrations.statistics,
-    ])
+    ]
+    if (worldSpawn !== undefined) slices.push(worldSpawn)
+
+    return yield* restoreSaveBundle(bundle, slices)
   })
 
   return Effect.onExit(restore, (exit) => Exit.isFailure(exit) ? discardSession() : Effect.void)

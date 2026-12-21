@@ -31,6 +31,8 @@ export * from './domain/grindstone.js'
 export * from './domain/goal-progress.js'
 export * from './domain/primed-tnt.js'
 export * from './domain/projectile.js'
+export * from './domain/map-data.js'
+export * from './domain/map-surface.js'
 export {
   DEFAULT_MOB_PATHFINDING_SETTINGS,
   MobPathCellSchema,
@@ -86,6 +88,7 @@ export * from './domain/transmute.js'
 export * from './domain/vitals.js'
 export * from './domain/vehicle.js'
 export * from './domain/weather.js'
+export * from './domain/world-spawn.js'
 export * from './domain/wither.js'
 export * from './schema-errors.js'
 
@@ -94,6 +97,7 @@ export * from './application/autosave.js'
 export * from './application/save-v3-migration.js'
 export * from './application/save-coordinator.js'
 export * from './application/save-service.js'
+export * from './application/map-service.js'
 export * from './application/crop-service.js'
 export * from './application/intent-queue.js'
 export * from './application/domain-event-bus.js'
@@ -127,6 +131,7 @@ export * from './application/tnt-service.js'
 export * from './application/vitals-service.js'
 export * from './application/vehicle-service.js'
 export * from './application/weather-service.js'
+export * from './application/world-spawn-service.js'
 
 // --- Stages: this repository's contribution to the frame ---------------------
 // `sim:physics` is named in an `after` edge by mx-gameplay, mx-redstone, mx-ui
