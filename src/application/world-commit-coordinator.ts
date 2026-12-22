@@ -19,7 +19,7 @@ import type { ChunkStoreRegistryApi, ChunkWriteChunkUnavailable, ChunkWriteInval
 import { Brand, Context, Effect, Layer, Ref, Result, Schema, Semaphore } from 'effect'
 import type { YieldableError } from 'effect/Cause'
 import { SchemaErrorSchema } from '../schema-errors.js'
-import { decodeOwnerState } from './decode-reuse.js'
+import { decodeOwnerState, ownState } from './decode-reuse.js'
 import {
   ReplicatedOwnerIdSchema,
   type ReplicatedOwnerChange,
@@ -30,7 +30,6 @@ import {
   type WorldReadSnapshot,
   ReplicatedOwnerChangeSchema,
   WorldBlockPositionSchema,
-  replicatedSnapshotSchema,
   replicatedWorldDeltaSchema,
 } from './replicated-state.js'
 
@@ -488,7 +487,7 @@ const blockWriteMismatch = (
 
 const prepareInitialOwner = (registration: ReplicatedOwnerRegistration) =>
   Effect.flatMap(Schema.decodeUnknownEffect(registration.schema)(registration.initialState), (decoded) =>
-    Effect.map(Schema.encodeUnknownEffect(registration.schema)(decoded), () => [registration.ownerId, decoded] as const),
+    Effect.map(Schema.encodeUnknownEffect(registration.schema)(decoded), () => [registration.ownerId, ownState(registration.schema, decoded)] as const),
   )
 
 const prepareCandidate = (
@@ -726,7 +725,9 @@ export const makeWorldCommitCoordinator = (
           nextDimensionRevisions.set(dimension, nextRevision)
         }
         const nextOwners = new Map(current.owners)
-        for (const change of preparedChanges) nextOwners.set(change.owner, change.state)
+        for (const change of preparedChanges) {
+          nextOwners.set(change.owner, ownState(registry.get(change.owner) as AnyCodec, change.state))
+        }
         const blockChanges = preparedBlockWrite === undefined
           ? []
           : preparedBlockWrite.token.changes.map(({ position, previous, next, state }) => ({
@@ -780,11 +781,11 @@ export const makeWorldCommitCoordinator = (
       if (ownerState === undefined) {
         return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
       }
-      const currentSnapshot = yield* Schema.decodeUnknownEffect(replicatedSnapshotSchema(schema))({
+      const currentSnapshot = {
         world: current.world,
         revision: current.revision,
-        state: ownerState,
-      })
+        state: yield* decodeOwnerState(schema, ownerState),
+      }
       const request = yield* buildRequest(currentSnapshot)
       return yield* commitLocked(request)
     }))

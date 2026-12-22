@@ -2,7 +2,7 @@ import { describe, expect, it } from '@effect/vitest'
 import { WorldIdSchema } from '@nerima-games/mc-kernel'
 import { Effect, Result, Schema } from 'effect'
 import { PlayerStorageSnapshotSchema, playerStorageOwnerRegistration } from '../src/application/container-service'
-import { decodeOwnerState, reuseDecodes } from '../src/application/decode-reuse'
+import { decodeOwnerState, ownState, reuseDecodes } from '../src/application/decode-reuse'
 import { makeReplicatedOwnerId } from '../src/application/replicated-state'
 import { makeWorldCommitCoordinator } from '../src/application/world-commit-coordinator'
 import * as Eq from '../src/domain/equipment'
@@ -64,38 +64,48 @@ describe('decode reuse for stored player storage', () => {
       expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
     }))
 
-  it.effect('keeps a committed candidate apart from reads once it has been read', () =>
+  it.effect('keeps a committed candidate and the returned delta apart from the stored value', () =>
     Effect.gen(function* () {
       const coordinator = yield* make(emptyPlayerStorage())
       const candidate = storageWithMutableStack()
-      yield* coordinator.commit({
+      const expected = structuredClone(candidate)
+      const delta = yield* coordinator.commit({
         expectedRevision: yield* coordinator.revision,
         expectedDimensions: [],
         changes: [{ ownerId: playerId, state: candidate }],
       })
-      const expected = structuredClone(candidate)
-      expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
-
       scribble(candidate)
+      scribble(delta.changes[0]!.state as PlayerStorage)
 
       expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
     }))
 
-  it.effect('rejects a stored state that became invalid before its first read, every time', () =>
+  it.effect('gives another schema and a commit builder their own copies', () =>
     Effect.gen(function* () {
-      const coordinator = yield* make(emptyPlayerStorage())
-      const candidate = storageWithMutableStack()
-      yield* coordinator.commit({
-        expectedRevision: yield* coordinator.revision,
-        expectedDimensions: [],
-        changes: [{ ownerId: playerId, state: candidate }],
-      })
-      Object.assign(candidate.inventory.slots[0]!, { count: -1 })
+      const coordinator = yield* make()
+      const expected = structuredClone(storageWithMutableStack())
+      const read = Effect.map(coordinator.snapshot(playerId, PlayerStorageSnapshotSchema), ({ state }) => state)
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const read = yield* Effect.result(coordinator.snapshot(playerId, PlayerStorageSnapshotSchema))
-        expect(Result.isFailure(read) && read.failure._tag).toBe('SchemaError')
-      }
+      scribble((yield* coordinator.snapshot(playerId, Schema.Unknown)).state as PlayerStorage)
+      expect(yield* read).toEqual(expected)
+      yield* coordinator.commitFromSnapshot(playerId, PlayerStorageSnapshotSchema, (snapshot) =>
+        Effect.sync(() => {
+          scribble(snapshot.state)
+          return {
+            expectedRevision: snapshot.revision,
+            expectedDimensions: [],
+            changes: [{ ownerId: counterId, state: 1 }],
+          }
+        }))
+      expect(yield* read).toEqual(expected)
+    }))
+
+  it.effect('rejects an invalid initial state', () =>
+    Effect.gen(function* () {
+      const invalid = storageWithMutableStack()
+      Object.assign(invalid.inventory.slots[0]!, { count: -1 })
+
+      expect(Result.isFailure(yield* Effect.result(make(invalid)))).toBe(true)
     }))
 
   it.effect('reads the new state after a commit and rejects an invalid candidate', () =>
@@ -139,11 +149,11 @@ describe('decode reuse for stored player storage', () => {
           return true
         }),
       ))
-      const stored = { value: 1 }
+      const stored = ownState(schema, { value: 1 })
       expect(yield* decodeOwnerState(schema, stored)).toEqual(stored)
       expect(yield* decodeOwnerState(schema, stored)).toEqual(stored)
       expect(decodes).toBe(1)
-      expect(yield* decodeOwnerState(schema, { value: 2 })).toEqual({ value: 2 })
+      expect(yield* decodeOwnerState(schema, ownState(schema, { value: 2 }))).toEqual({ value: 2 })
       expect(decodes).toBe(2)
     }))
 })

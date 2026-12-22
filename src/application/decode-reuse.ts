@@ -22,6 +22,8 @@ const isolate = (value: unknown): unknown => {
   return shareable ? value : copy
 }
 
+const ownedStates = new WeakSet<object>()
+
 /**
  * Lets the coordinator decode each stored owner state once with this schema.
  * Only for schemas whose decoded values are plain objects and arrays.
@@ -32,23 +34,29 @@ export const reuseDecodes = <Codec extends AnyCodec>(schema: Codec): Codec => {
 }
 
 /**
- * Decodes a committed owner state. The coordinator replaces a state object when
- * it changes and never mutates one, so the object itself identifies its value.
- * Failures are not remembered.
+ * The value the coordinator stores for an owner registered with `ownerSchema`.
+ * For a reusing schema it is a copy that never leaves the coordinator, so it
+ * cannot change and the object itself identifies its value.
  */
+export const ownState = (ownerSchema: AnyCodec, state: unknown): unknown => {
+  if (!reusableDecodes.has(ownerSchema)) return state
+  const owned = isolate(state)
+  ownedStates.add(owned as object)
+  return owned
+}
+
+/** Decodes a stored owner state for a reader. Failures are not remembered. */
 export const decodeOwnerState = <Codec extends AnyCodec>(
   schema: Codec,
   state: unknown,
 ): Effect.Effect<Codec['Type'], Schema.SchemaError, Codec['DecodingServices']> =>
   Effect.suspend(() => {
+    if (!ownedStates.has(state as object)) return Schema.decodeUnknownEffect(schema)(state)
     const decodedByState = reusableDecodes.get(schema)
-    if (decodedByState === undefined || typeof state !== 'object' || state === null) {
-      return Schema.decodeUnknownEffect(schema)(state)
-    }
-    if (decodedByState.has(state)) return Effect.succeed(isolate(decodedByState.get(state)))
+    if (decodedByState === undefined) return Schema.decodeUnknownEffect(schema)(isolate(state))
+    if (decodedByState.has(state as object)) return Effect.succeed(isolate(decodedByState.get(state as object)))
     return Effect.map(Schema.decodeUnknownEffect(schema)(state), (decoded) => {
-      const kept = isolate(decoded)
-      decodedByState.set(state, kept)
-      return isolate(kept)
+      decodedByState.set(state as object, decoded)
+      return isolate(decoded)
     })
   })
