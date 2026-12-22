@@ -172,21 +172,6 @@ export const MobPathTickPlanSchema: Schema.Codec<MobPathTickPlan, unknown> = Sch
 ])
 
 type SearchSettings = MobPathfindingSettings
-type PositionKey = string
-
-type PathNode = Readonly<{ step: MobPathStep; parent: PathNode | undefined }>
-
-type QueueEntry = Readonly<{
-  cell: MobPathCell
-  key: PositionKey
-  g: number
-  h: number
-  path: PathNode
-}>
-
-type Transition = MobPathStep
-
-const keyOf = (cell: MobPathCell): PositionKey => `${cell.x},${cell.y},${cell.z}`
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -196,14 +181,6 @@ const isCell = (value: unknown): value is MobPathCell =>
   Number.isSafeInteger(value['x']) &&
   Number.isSafeInteger(value['y']) &&
   Number.isSafeInteger(value['z'])
-
-const makeCell = (x: number, y: number, z: number): MobPathCell | undefined => {
-  const cell = { x, y, z }
-  return isCell(cell) ? cell : undefined
-}
-
-const offsetCell = (cell: MobPathCell, dx: number, dy: number, dz: number): MobPathCell | undefined =>
-  makeCell(cell.x + dx, cell.y + dy, cell.z + dz)
 
 const isProfileKind = (kind: unknown): kind is MobPathProfile['kind'] =>
   kind === 'ground' || kind === 'spider' || kind === 'swimmer' || kind === 'flyer'
@@ -243,12 +220,53 @@ const invalidSettingsField = (settings: unknown): keyof MobPathfindingSettings |
   return undefined
 }
 
+type Move =
+  | Readonly<{ action: 'start' | 'walk' | 'jump' | 'fall' }>
+  | Readonly<{ action: 'climb'; wall: Readonly<{ x: -1 | 0 | 1; z: -1 | 0 | 1 }> }>
+
+type SearchColumn = {
+  readonly x: BlockAxis
+  readonly z: BlockAxis
+  readonly cells: Array<SearchCell | undefined>
+  footprint: ReadonlyArray<SearchColumn> | undefined
+  neighbours: ReadonlyArray<SearchColumn | undefined> | undefined
+}
+
+type SearchCell = {
+  readonly position: MobPathCell
+  readonly column: SearchColumn
+  passable: boolean | undefined
+  supportive: boolean | undefined
+  hazardFree: boolean | undefined
+  bodyClear: boolean | undefined
+  standable: boolean | undefined
+  bestG: number
+  closed: boolean
+}
+
+type SearchGrid = Readonly<{
+  world: MobPathWorldPort
+  halfWidth: number
+  heightInBlocks: number
+  baseY: number
+  columns: Map<number, Map<number, SearchColumn>>
+}>
+
+type QueueEntry = Readonly<{
+  cell: SearchCell
+  g: number
+  h: number
+  f: number
+  move: Move
+  parent: QueueEntry | undefined
+}>
+
 const compareEntries = (left: QueueEntry, right: QueueEntry): number =>
-  left.g + left.h - (right.g + right.h) ||
+  left.f - right.f ||
   left.h - right.h ||
-  left.cell.z - right.cell.z ||
-  left.cell.x - right.cell.x ||
-  left.cell.y - right.cell.y
+  left.cell.position.z - right.cell.position.z ||
+  left.cell.position.x - right.cell.position.x ||
+  left.cell.position.y - right.cell.position.y
 
 type HeapNode = {
   entry: QueueEntry
@@ -307,147 +325,197 @@ const heuristic = (from: MobPathCell, to: MobPathCell, maxFallDistance: number):
   Math.abs(from.z - to.z) +
   Math.abs(from.y - to.y) / maxFallDistance
 
-const footprintCells = (cell: MobPathCell, profile: MobPathProfile): ReadonlyArray<MobPathCell> => {
-  const halfWidth = profile.width / 2
-  const minX = Math.floor(cell.x + 0.5 - halfWidth + 1e-10)
-  const maxX = Math.floor(cell.x + 0.5 + halfWidth - 1e-10)
-  const minZ = Math.floor(cell.z + 0.5 - halfWidth + 1e-10)
-  const maxZ = Math.floor(cell.z + 0.5 + halfWidth - 1e-10)
-  const cells: Array<MobPathCell> = []
+const isBlockAxis = (value: number): value is BlockAxis => Number.isSafeInteger(value)
+
+const columnAt = (grid: SearchGrid, x: number, z: number): SearchColumn | undefined => {
+  let row = grid.columns.get(x)
+  const known = row?.get(z)
+  if (known !== undefined) return known
+  if (!isBlockAxis(x) || !isBlockAxis(z)) return undefined
+  if (row === undefined) {
+    row = new Map()
+    grid.columns.set(x, row)
+  }
+  const column: SearchColumn = { x, z, cells: [], footprint: undefined, neighbours: undefined }
+  row.set(z, column)
+  return column
+}
+
+const cellAt = (grid: SearchGrid, column: SearchColumn, y: number): SearchCell | undefined => {
+  const offset = y - grid.baseY
+  const index = offset >= 0 ? offset * 2 : offset * -2 - 1
+  const known = column.cells[index]
+  if (known !== undefined) return known
+  if (!isBlockAxis(y)) return undefined
+  const cell: SearchCell = {
+    position: { x: column.x, y, z: column.z },
+    column,
+    passable: undefined,
+    supportive: undefined,
+    hazardFree: undefined,
+    bodyClear: undefined,
+    standable: undefined,
+    bestG: Number.POSITIVE_INFINITY,
+    closed: false,
+  }
+  column.cells[index] = cell
+  return cell
+}
+
+const isPassable = (grid: SearchGrid, cell: SearchCell): boolean =>
+  cell.passable ??= grid.world.isPassable(cell.position)
+
+const isSupportive = (grid: SearchGrid, cell: SearchCell): boolean =>
+  cell.supportive ??= grid.world.hasSupport(cell.position)
+
+const isHazardFree = (grid: SearchGrid, cell: SearchCell): boolean =>
+  cell.hazardFree ??= grid.world.hazardAt(cell.position) === null
+
+const footprintColumns = (grid: SearchGrid, column: SearchColumn): ReadonlyArray<SearchColumn> => {
+  const { halfWidth } = grid
+  const minX = Math.floor(column.x + 0.5 - halfWidth + 1e-10)
+  const maxX = Math.floor(column.x + 0.5 + halfWidth - 1e-10)
+  const minZ = Math.floor(column.z + 0.5 - halfWidth + 1e-10)
+  const maxZ = Math.floor(column.z + 0.5 + halfWidth - 1e-10)
+  const columns: Array<SearchColumn> = []
   for (let x = minX; x <= maxX; x += 1) {
     for (let z = minZ; z <= maxZ; z += 1) {
-      const footprint = makeCell(x, cell.y, z)
-      if (footprint === undefined) return []
-      cells.push(footprint)
+      const covered = columnAt(grid, x, z)
+      if (covered === undefined) return []
+      columns.push(covered)
     }
   }
-  return cells
+  return columns
 }
 
-const occupiedCells = (cell: MobPathCell, profile: MobPathProfile): ReadonlyArray<MobPathCell> => {
-  const footprint = footprintCells(cell, profile)
-  if (footprint.length === 0) return []
-  const heightInBlocks = Math.ceil(profile.height)
-  const cells: Array<MobPathCell> = []
-  for (const base of footprint) {
-    for (let offset = 0; offset < heightInBlocks; offset += 1) {
-      const occupied = offsetCell(base, 0, offset, 0)
-      if (occupied === undefined) return []
-      cells.push(occupied)
+const footprintOf = (grid: SearchGrid, column: SearchColumn): ReadonlyArray<SearchColumn> =>
+  column.footprint ??= footprintColumns(grid, column)
+
+const computeBodyClear = (grid: SearchGrid, cell: SearchCell): boolean => {
+  const footprint = footprintOf(grid, cell.column)
+  if (footprint.length === 0 || !Number.isSafeInteger(cell.position.y + (grid.heightInBlocks - 1))) return false
+  for (const column of footprint) {
+    for (let offset = 0; offset < grid.heightInBlocks; offset += 1) {
+      const occupied = cellAt(grid, column, cell.position.y + offset)
+      if (occupied === undefined || !isPassable(grid, occupied) || !isHazardFree(grid, occupied)) return false
     }
   }
-  return cells
+  return true
 }
 
-const isBodyClear = (cell: MobPathCell, profile: MobPathProfile, world: MobPathWorldPort): boolean => {
-  const cells = occupiedCells(cell, profile)
-  return cells.length > 0 && cells.every((occupied) => world.isPassable(occupied) && world.hazardAt(occupied) === null)
+const isBodyClear = (grid: SearchGrid, cell: SearchCell): boolean =>
+  cell.bodyClear ??= computeBodyClear(grid, cell)
+
+const computeStandable = (grid: SearchGrid, cell: SearchCell): boolean => {
+  if (!isBodyClear(grid, cell)) return false
+  for (const column of footprintOf(grid, cell.column)) {
+    const support = cellAt(grid, column, cell.position.y - 1)
+    if (support === undefined || !isSupportive(grid, support) || !isHazardFree(grid, support)) return false
+  }
+  return true
 }
 
-const hasSafeSupport = (cell: MobPathCell, profile: MobPathProfile, world: MobPathWorldPort): boolean => {
-  const footprint = footprintCells(cell, profile)
-  return footprint.length > 0 && footprint.every((foot) => {
-    const support = offsetCell(foot, 0, -1, 0)
-    return support !== undefined && world.hasSupport(support) && world.hazardAt(support) === null
-  })
-}
+const canStand = (grid: SearchGrid, cell: SearchCell): boolean =>
+  cell.standable ??= computeStandable(grid, cell)
 
-type SearchChecks = Readonly<{
-  isBodyClear: (cell: MobPathCell) => boolean
-  canStand: (cell: MobPathCell) => boolean
-}>
-
-const wallDirections = [
-  { x: 0, z: -1 },
+const horizontalDirections = [
   { x: 1, z: 0 },
-  { x: 0, z: 1 },
   { x: -1, z: 0 },
+  { x: 0, z: 1 },
+  { x: 0, z: -1 },
 ] as const
 
-const climbWall = (
-  cell: MobPathCell,
-  profile: MobPathProfile,
-  world: MobPathWorldPort,
-): Readonly<{ x: -1 | 0 | 1; z: -1 | 0 | 1 }> | undefined => {
-  const wallCells = occupiedCells(cell, profile)
-  for (const wall of wallDirections) {
-    const touchesWall = wallCells.some((occupied) => {
-      const side = offsetCell(occupied, wall.x, 0, wall.z)
-      return side !== undefined && !world.isPassable(side) && world.hasSupport(side)
-    })
-    if (touchesWall) return wall
-  }
-  return undefined
-}
+const neighboursOf = (grid: SearchGrid, column: SearchColumn): ReadonlyArray<SearchColumn | undefined> =>
+  column.neighbours ??= horizontalDirections.map(({ x, z }) => columnAt(grid, column.x + x, column.z + z))
 
-const pathStep = (cell: MobPathCell, action: 'start' | 'walk' | 'jump' | 'fall'): MobPathStep => ({ ...cell, action })
+const START: Move = { action: 'start' }
+const WALK: Move = { action: 'walk' }
+const JUMP: Move = { action: 'jump' }
+const FALL: Move = { action: 'fall' }
 
-const climbStep = (
-  cell: MobPathCell,
-  wall: Readonly<{ x: -1 | 0 | 1; z: -1 | 0 | 1 }>,
-): MobPathStep => ({ ...cell, action: 'climb', wall })
+/** Wall preference order; `neighbour` indexes `horizontalDirections`. */
+const climbs: ReadonlyArray<Readonly<{ neighbour: number; move: Move }>> = [
+  { neighbour: 3, move: { action: 'climb', wall: { x: 0, z: -1 } } },
+  { neighbour: 0, move: { action: 'climb', wall: { x: 1, z: 0 } } },
+  { neighbour: 2, move: { action: 'climb', wall: { x: 0, z: 1 } } },
+  { neighbour: 1, move: { action: 'climb', wall: { x: -1, z: 0 } } },
+]
 
-const fallTransitionsFrom = (
-  sameLevel: MobPathCell,
-  checks: SearchChecks,
-  settings: SearchSettings,
-): ReadonlyArray<Transition> => {
-  const transitions: Array<Transition> = []
-  for (let fall = 1; fall <= settings.maxFallDistance; fall += 1) {
-    const landing = offsetCell(sameLevel, 0, -fall, 0)
-    if (landing === undefined) continue
-    let descentIsClear = true
-    for (let offset = 1; offset <= fall; offset += 1) {
-      const descentCell = offsetCell(sameLevel, 0, -offset, 0)
-      if (descentCell === undefined || !checks.isBodyClear(descentCell)) {
-        descentIsClear = false
-        break
-      }
-    }
-    if (descentIsClear && checks.canStand(landing)) transitions.push(pathStep(landing, 'fall'))
-  }
-  return transitions
-}
-
-const transitionsFrom = (
-  cell: MobPathCell,
-  profile: MobPathProfile,
-  world: MobPathWorldPort,
-  settings: SearchSettings,
-  checks: SearchChecks,
-): ReadonlyArray<Transition> => {
-  const transitions: Array<Transition> = []
-  const directions = [
-    { x: 1, z: 0 },
-    { x: -1, z: 0 },
-    { x: 0, z: 1 },
-    { x: 0, z: -1 },
-  ] as const
-
-  for (const direction of directions) {
-    const sameLevel = offsetCell(cell, direction.x, 0, direction.z)
-    if (sameLevel === undefined) continue
-    if (checks.canStand(sameLevel)) transitions.push(pathStep(sameLevel, 'walk'))
-
-    const canJump = profile.kind === 'spider' || (profile.kind === 'ground' && profile.canJump)
-    if (canJump) {
-      const stepUp = offsetCell(sameLevel, 0, 1, 0)
-      if (stepUp !== undefined && checks.canStand(stepUp)) transitions.push(pathStep(stepUp, 'jump'))
-    }
-
-    transitions.push(...fallTransitionsFrom(sameLevel, checks, settings))
-  }
-
-  if (profile.kind === 'spider') {
-    const up = offsetCell(cell, 0, 1, 0)
-    if (up !== undefined && checks.isBodyClear(up)) {
-      const wall = climbWall(up, profile, world) ?? climbWall(cell, profile, world)
-      if (wall !== undefined) transitions.push(climbStep(up, wall))
+const touchesWall = (grid: SearchGrid, cell: SearchCell, neighbour: number): boolean => {
+  for (const column of footprintOf(grid, cell.column)) {
+    const wallColumn = neighboursOf(grid, column)[neighbour]
+    if (wallColumn === undefined) continue
+    for (let offset = 0; offset < grid.heightInBlocks; offset += 1) {
+      const side = cellAt(grid, wallColumn, cell.position.y + offset)
+      if (side !== undefined && !isPassable(grid, side) && isSupportive(grid, side)) return true
     }
   }
-
-  return transitions
+  return false
 }
+
+const climbMove = (grid: SearchGrid, cell: SearchCell): Move | undefined =>
+  climbs.find(({ neighbour }) => touchesWall(grid, cell, neighbour))?.move
+
+const pathTo = (start: MobPathCell, goalEntry: QueueEntry): ReadonlyArray<MobPathStep> => {
+  const path: Array<MobPathStep> = []
+  for (let entry: QueueEntry | undefined = goalEntry; entry !== undefined; entry = entry.parent) {
+    path.push({ ...(entry.parent === undefined ? start : entry.cell.position), ...entry.move })
+  }
+  return path.reverse()
+}
+
+type Search = Readonly<{
+  grid: SearchGrid
+  open: MinHeap
+  goal: MobPathCell
+  maxFallDistance: number
+  canJump: boolean
+  canClimb: boolean
+}>
+
+const enqueue = (search: Search, cell: SearchCell, g: number, move: Move, parent: QueueEntry | undefined): void => {
+  if (cell.closed || cell.bestG <= g) return
+  cell.bestG = g
+  const h = heuristic(cell.position, search.goal, search.maxFallDistance)
+  search.open.push({ cell, g, h, f: g + h, move, parent })
+}
+
+const enqueueStanding = (search: Search, cell: SearchCell | undefined, move: Move, parent: QueueEntry): void => {
+  if (cell === undefined || !canStand(search.grid, cell)) return
+  enqueue(search, cell, parent.g + 1 + Math.abs(cell.position.y - parent.cell.position.y), move, parent)
+}
+
+const enqueueFalls = (search: Search, column: SearchColumn, parent: QueueEntry): void => {
+  for (let fall = 1; fall <= search.maxFallDistance; fall += 1) {
+    const landing = cellAt(search.grid, column, parent.cell.position.y - fall)
+    if (landing === undefined || !isBodyClear(search.grid, landing)) return
+    enqueueStanding(search, landing, FALL, parent)
+  }
+}
+
+const enqueueClimb = (search: Search, parent: QueueEntry): void => {
+  const { grid } = search
+  const { cell } = parent
+  const up = cellAt(grid, cell.column, cell.position.y + 1)
+  if (up === undefined || !isBodyClear(grid, up)) return
+  const climb = climbMove(grid, up) ?? climbMove(grid, cell)
+  if (climb !== undefined) enqueue(search, up, parent.g + 2, climb, parent)
+}
+
+const expand = (search: Search, entry: QueueEntry): void => {
+  const { grid } = search
+  const { column: origin, position: { y } } = entry.cell
+  for (const column of neighboursOf(grid, origin)) {
+    if (column === undefined) continue
+    enqueueStanding(search, cellAt(grid, column, y), WALK, entry)
+    if (search.canJump) enqueueStanding(search, cellAt(grid, column, y + 1), JUMP, entry)
+    enqueueFalls(search, column, entry)
+  }
+  if (search.canClimb) enqueueClimb(search, entry)
+}
+
+const isGoal = (search: Search, { x, y, z }: MobPathCell): boolean =>
+  x === search.goal.x && y === search.goal.y && z === search.goal.z
 
 const searchPath = (
   request: MobPathRequest,
@@ -455,65 +523,42 @@ const searchPath = (
   settings: SearchSettings,
 ): MobPathOutcome => {
   const { start, goal, profile } = request
-  const bodyCache = new Map<PositionKey, boolean>()
-  const standCache = new Map<PositionKey, boolean>()
-  const checks: SearchChecks = {
-    isBodyClear: (cell) => {
-      const key = keyOf(cell)
-      const cached = bodyCache.get(key)
-      if (cached !== undefined) return cached
-      const value = isBodyClear(cell, profile, world)
-      bodyCache.set(key, value)
-      return value
-    },
-    canStand: (cell) => {
-      const key = keyOf(cell)
-      const cached = standCache.get(key)
-      if (cached !== undefined) return cached
-      const value = checks.isBodyClear(cell) && hasSafeSupport(cell, profile, world)
-      standCache.set(key, value)
-      return value
-    },
+  const grid: SearchGrid = {
+    world,
+    halfWidth: profile.width / 2,
+    heightInBlocks: Math.ceil(profile.height),
+    baseY: start.y,
+    columns: new Map(),
   }
-  if (!checks.isBodyClear(start)) return { _tag: 'PathFailed', failure: { _tag: 'NoPath' } }
+  // Adding zero keeps a -0 coordinate from leaking into cells derived from the start column.
+  const startColumn = columnAt(grid, start.x + 0, start.z + 0)
+  const startCell = startColumn && cellAt(grid, startColumn, start.y + 0)
+  if (startCell === undefined || !isBodyClear(grid, startCell)) {
+    return { _tag: 'PathFailed', failure: { _tag: 'NoPath' } }
+  }
 
-  const startKey = keyOf(start)
-  const goalKey = keyOf(goal)
-  const startPath = { step: pathStep(start, 'start'), parent: undefined }
   const open = new MinHeap()
-  const bestG = new Map<PositionKey, number>([[startKey, 0]])
-  const closed = new Set<PositionKey>()
-  open.push({ cell: start, key: startKey, g: 0, h: heuristic(start, goal, settings.maxFallDistance), path: startPath })
+  const search: Search = {
+    grid,
+    open,
+    goal,
+    maxFallDistance: settings.maxFallDistance,
+    canJump: profile.kind === 'spider' || (profile.kind === 'ground' && profile.canJump),
+    canClimb: profile.kind === 'spider',
+  }
+  enqueue(search, startCell, 0, START, undefined)
   let expandedNodes = 0
 
   while (expandedNodes < settings.maxNodesPerSearch) {
     const current = open.pop()
     if (current === undefined) break
-    if (closed.has(current.key)) continue
-    if (current.key === goalKey) {
-      const path: Array<MobPathStep> = []
-      for (let node: PathNode | undefined = current.path; node !== undefined; node = node.parent) path.push(node.step)
-      path.reverse()
-      return { _tag: 'PathFound', path, expandedNodes: NonNegativeTickCount(expandedNodes + 1) }
+    if (current.cell.closed) continue
+    if (isGoal(search, current.cell.position)) {
+      return { _tag: 'PathFound', path: pathTo(start, current), expandedNodes: NonNegativeTickCount(expandedNodes + 1) }
     }
-
-    closed.add(current.key)
+    current.cell.closed = true
     expandedNodes += 1
-    for (const next of transitionsFrom(current.cell, profile, world, settings, checks)) {
-      const nextKey = keyOf(next)
-      if (closed.has(nextKey)) continue
-      const nextG = current.g + 1 + Math.abs(next.y - current.cell.y)
-      const previousG = bestG.get(nextKey)
-      if (previousG !== undefined && previousG <= nextG) continue
-      bestG.set(nextKey, nextG)
-      open.push({
-        cell: { x: next.x, y: next.y, z: next.z },
-        key: nextKey,
-        g: nextG,
-        h: heuristic(next, goal, settings.maxFallDistance),
-        path: { step: next, parent: current.path },
-      })
-    }
+    expand(search, current)
   }
 
   if (open.length > 0) {
