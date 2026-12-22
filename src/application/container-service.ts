@@ -13,6 +13,7 @@ import { LegacyItemStackSchema } from '../domain/save-data.js'
 import * as Eq from '../domain/equipment.js'
 import { rollBonusChestSlots, type BonusChestStructureId } from '../domain/bonus-chest-loot.js'
 import { SchemaErrorSchema } from '../schema-errors.js'
+import { reuseDecodes } from './decode-reuse.js'
 import { ContainerStoredStackSchema } from './inventory-service.js'
 import {
   WorldCommitPlanConflictSchema,
@@ -118,7 +119,7 @@ const InventoryDurabilitySchema: Schema.Codec<PlayerStorage.PlayerStorage['inven
   Schema.Array(Schema.NullOr(Eq.DurabilitySchema))
     .check(Schema.makeFilter((values) => values.length === Inv.INVENTORY_SLOT_COUNT))
 
-export const PlayerStorageSnapshotSchema: Schema.Codec<PlayerStorage.PlayerStorage, unknown> = Schema.Struct({
+export const PlayerStorageSnapshotSchema: Schema.Codec<PlayerStorage.PlayerStorage, unknown> = reuseDecodes(Schema.Struct({
   inventory: PlayerInventorySchema,
   equipment: Eq.EquipmentSchema,
   inventoryDurability: InventoryDurabilitySchema,
@@ -129,7 +130,7 @@ export const PlayerStorageSnapshotSchema: Schema.Codec<PlayerStorage.PlayerStora
     return Eq.isDamageableItemType(slot.item)
       ? Eq.isValidDurabilityForStack(slot, durability)
       : durability === null
-  })))
+  }))))
 
 const PositiveSafeIntegerSchema = Schema.Int.check(
   Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),

@@ -19,6 +19,7 @@ import type { ChunkStoreRegistryApi, ChunkWriteChunkUnavailable, ChunkWriteInval
 import { Brand, Context, Effect, Layer, Ref, Result, Schema, Semaphore } from 'effect'
 import type { YieldableError } from 'effect/Cause'
 import { SchemaErrorSchema } from '../schema-errors.js'
+import { decodeOwnerState } from './decode-reuse.js'
 import {
   ReplicatedOwnerIdSchema,
   type ReplicatedOwnerChange,
@@ -654,7 +655,7 @@ export const makeWorldCommitCoordinator = (
         if (state === undefined) {
           return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
         }
-        const decoded = yield* Schema.decodeUnknownEffect(schema)(state)
+        const decoded = yield* decodeOwnerState(schema, state)
         return {
           world: current.world,
           revision: current.revision,
@@ -671,7 +672,7 @@ export const makeWorldCommitCoordinator = (
         if (state === undefined) {
           return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
         }
-        const decodedState = yield* Schema.decodeUnknownEffect(schema)(state)
+        const decodedState = yield* decodeOwnerState(schema, state)
         const firstRead = decodedReads[0]
         if (firstRead !== undefined && chunkStores === undefined) {
           return yield* Effect.fail(new WorldCommitChunkStoreUnavailable({ dimension: firstRead.dimension }))

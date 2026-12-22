@@ -1,0 +1,149 @@
+import { describe, expect, it } from '@effect/vitest'
+import { WorldIdSchema } from '@nerima-games/mc-kernel'
+import { Effect, Result, Schema } from 'effect'
+import { PlayerStorageSnapshotSchema, playerStorageOwnerRegistration } from '../src/application/container-service'
+import { decodeOwnerState, reuseDecodes } from '../src/application/decode-reuse'
+import { makeReplicatedOwnerId } from '../src/application/replicated-state'
+import { makeWorldCommitCoordinator } from '../src/application/world-commit-coordinator'
+import * as Eq from '../src/domain/equipment'
+import * as Inv from '../src/domain/inventory'
+import { emptyPlayerStorage, type PlayerStorage } from '../src/domain/player-storage'
+
+const playerId = makeReplicatedOwnerId('player-storage')
+const counterId = makeReplicatedOwnerId('counter')
+const world = Schema.decodeUnknownSync(WorldIdSchema)('world-a')
+
+const pickaxeStack = Result.getOrThrow(Inv.itemStack('wooden_pickaxe', 1))
+const pickaxeDurability = Eq.durabilityForItem('wooden_pickaxe')!
+
+/** A storage whose first stack is a mutable object, as a hand-built candidate is. */
+const storageWithMutableStack = (): PlayerStorage => {
+  const empty = emptyPlayerStorage()
+  const stone = Result.getOrThrow(Inv.itemStack('stone', 3))
+  const slots = [...empty.inventory.slots]
+  slots[0] = { item: stone.item, count: stone.count, components: structuredClone(stone.components) }
+  slots[1] = pickaxeStack
+  const inventoryDurability = [...empty.inventoryDurability]
+  inventoryDurability[1] = { ...pickaxeDurability }
+  return { ...empty, inventory: { slots }, inventoryDurability }
+}
+
+const make = (initial: PlayerStorage = storageWithMutableStack()) => makeWorldCommitCoordinator({
+  world,
+  owners: [
+    playerStorageOwnerRegistration(playerId, initial),
+    { ownerId: counterId, schema: Schema.Number, initialState: 0 },
+  ],
+})
+
+/** Overwrites every mutable level a caller can reach. */
+const scribble = (state: PlayerStorage): void => {
+  const slots = state.inventory.slots as Array<Inv.Slot>
+  Object.assign(slots[0]!, { count: -1 })
+  Object.assign(slots[0]!.components, { maxStackSize: -1 })
+  slots[1] = undefined
+  Object.assign(state.inventoryDurability[1] ?? {}, { current: -1 })
+  ;(state.inventoryDurability as Array<unknown>)[2] = 'broken'
+  Object.assign(state.equipment.slots, { head: 'broken' })
+}
+
+describe('decode reuse for stored player storage', () => {
+  it.effect('keeps what a caller writes into a result away from later reads', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make()
+      const expected = structuredClone(storageWithMutableStack())
+
+      const first = yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)
+      scribble(first.state)
+      const second = yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)
+      expect(second.state).toEqual(expected)
+      scribble(second.state)
+      const observed = yield* coordinator.observe(playerId, PlayerStorageSnapshotSchema, [])
+      expect(observed.state).toEqual(expected)
+      scribble(observed.state)
+      expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
+    }))
+
+  it.effect('keeps a committed candidate apart from reads once it has been read', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make(emptyPlayerStorage())
+      const candidate = storageWithMutableStack()
+      yield* coordinator.commit({
+        expectedRevision: yield* coordinator.revision,
+        expectedDimensions: [],
+        changes: [{ ownerId: playerId, state: candidate }],
+      })
+      const expected = structuredClone(candidate)
+      expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
+
+      scribble(candidate)
+
+      expect((yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).state).toEqual(expected)
+    }))
+
+  it.effect('rejects a stored state that became invalid before its first read, every time', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make(emptyPlayerStorage())
+      const candidate = storageWithMutableStack()
+      yield* coordinator.commit({
+        expectedRevision: yield* coordinator.revision,
+        expectedDimensions: [],
+        changes: [{ ownerId: playerId, state: candidate }],
+      })
+      Object.assign(candidate.inventory.slots[0]!, { count: -1 })
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const read = yield* Effect.result(coordinator.snapshot(playerId, PlayerStorageSnapshotSchema))
+        expect(Result.isFailure(read) && read.failure._tag).toBe('SchemaError')
+      }
+    }))
+
+  it.effect('reads the new state after a commit and rejects an invalid candidate', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make()
+      const before = yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)
+
+      const invalid = storageWithMutableStack()
+      Object.assign(invalid.inventory.slots[0]!, { count: -1 })
+      const rejected = yield* Effect.result(coordinator.commit({
+        expectedRevision: before.revision,
+        expectedDimensions: [],
+        changes: [{ ownerId: playerId, state: invalid }],
+      }))
+      expect(Result.isFailure(rejected)).toBe(true)
+      expect(yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)).toEqual(before)
+
+      yield* coordinator.commit({
+        expectedRevision: before.revision,
+        expectedDimensions: [],
+        changes: [{ ownerId: playerId, state: emptyPlayerStorage() }],
+      })
+      const after = yield* coordinator.snapshot(playerId, PlayerStorageSnapshotSchema)
+      expect(after.state).toEqual(emptyPlayerStorage())
+      expect(after.revision).toBe(before.revision + 1)
+    }))
+
+  it.effect('rejects an owner whose stored state is not player storage', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make()
+      const read = yield* Effect.result(coordinator.snapshot(counterId, PlayerStorageSnapshotSchema))
+      expect(Result.isFailure(read) && read.failure._tag).toBe('SchemaError')
+    }))
+
+  it.effect('decodes one stored object once, and a replacement again', () =>
+    Effect.gen(function* () {
+      let decodes = 0
+      const schema = reuseDecodes(Schema.Struct({ value: Schema.Number }).check(
+        Schema.makeFilter(() => {
+          decodes += 1
+          return true
+        }),
+      ))
+      const stored = { value: 1 }
+      expect(yield* decodeOwnerState(schema, stored)).toEqual(stored)
+      expect(yield* decodeOwnerState(schema, stored)).toEqual(stored)
+      expect(decodes).toBe(1)
+      expect(yield* decodeOwnerState(schema, { value: 2 })).toEqual({ value: 2 })
+      expect(decodes).toBe(2)
+    }))
+})
