@@ -1,5 +1,13 @@
 # @nerima-games/mc-sim
 
+## 0.18.1
+
+### Patch Changes
+
+- `WorldCommitCoordinator` decodes a stored player storage once per stored value instead of on every read. It now keeps its own copy of that value, so writing into a committed candidate, a commit delta or a read result no longer changes what the coordinator holds. Stacks that are frozen all the way down are still shared.
+
+- Speed up mob path search by asking the world about each block at most once per search. Routes, failures, node counts, and the order in which blocks are first queried are unchanged.
+
 ## 0.18.0
 
 ### Minor Changes
