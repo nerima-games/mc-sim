@@ -16,7 +16,7 @@ import type { BlockPosition, ChunkKey, Dimension, DimensionRevision, WorldId, Wo
 import type { BlockStateCodecFailure } from '@nerima-games/mc-kernel/domain/block-state'
 import { CHUNK_HEIGHT, LightQueueUnderflowError } from '@nerima-games/mc-worldgen'
 import type { ChunkStoreRegistryApi, ChunkWriteChunkUnavailable, ChunkWriteInvalidBatch, ChunkWritePublishError, ChunkWriteTokenInvalid, PreparedChunkWrite } from '@nerima-games/mc-worldgen'
-import { Brand, Context, Effect, Layer, Ref, Result, Schema, Semaphore } from 'effect'
+import { Brand, Context, Effect, Layer, Ref, Result, Schema, SchemaIssue, Semaphore } from 'effect'
 import type { YieldableError } from 'effect/Cause'
 import { SchemaErrorSchema } from '../schema-errors.js'
 import { decodeOwnerState, ownState } from './decode-reuse.js'
@@ -784,7 +784,9 @@ export const makeWorldCommitCoordinator = (
       const currentSnapshot = {
         world: current.world,
         revision: current.revision,
-        state: yield* decodeOwnerState(schema, ownerState),
+        state: yield* decodeOwnerState(schema, ownerState).pipe(
+          Effect.mapError((error) => new Schema.SchemaError(new SchemaIssue.Pointer(['state'], error.issue))),
+        ),
       }
       const request = yield* buildRequest(currentSnapshot)
       return yield* commitLocked(request)

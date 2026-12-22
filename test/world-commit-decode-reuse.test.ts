@@ -3,7 +3,7 @@ import { WorldIdSchema } from '@nerima-games/mc-kernel'
 import { Effect, Result, Schema } from 'effect'
 import { PlayerStorageSnapshotSchema, playerStorageOwnerRegistration } from '../src/application/container-service'
 import { decodeOwnerState, ownState, reuseDecodes } from '../src/application/decode-reuse'
-import { makeReplicatedOwnerId } from '../src/application/replicated-state'
+import { makeReplicatedOwnerId, replicatedSnapshotSchema } from '../src/application/replicated-state'
 import { makeWorldCommitCoordinator } from '../src/application/world-commit-coordinator'
 import * as Eq from '../src/domain/equipment'
 import * as Inv from '../src/domain/inventory'
@@ -98,6 +98,28 @@ describe('decode reuse for stored player storage', () => {
           }
         }))
       expect(yield* read).toEqual(expected)
+    }))
+
+  it.effect('reports a commit builder schema mismatch under the state path', () =>
+    Effect.gen(function* () {
+      const coordinator = yield* make()
+      const schema = Schema.Struct({ missing: Schema.String })
+      const cases = [
+        { ownerId: counterId, state: 0 },
+        { ownerId: playerId, state: storageWithMutableStack() },
+      ]
+
+      for (const { ownerId, state } of cases) {
+        const expected = yield* Effect.flip(
+          Schema.decodeUnknownEffect(replicatedSnapshotSchema(schema))({ world, revision: 0, state }),
+        )
+        const error = yield* Effect.flip(coordinator.commitFromSnapshot(ownerId, schema, () =>
+          Effect.die('the request must not be built')))
+
+        expect(error._tag).toBe('SchemaError')
+        expect(String(error)).toContain('["state"]')
+        expect(String(error)).toBe(String(expected))
+      }
     }))
 
   it.effect('rejects an invalid initial state', () =>
