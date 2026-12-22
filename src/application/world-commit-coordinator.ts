@@ -16,9 +16,10 @@ import type { BlockPosition, ChunkKey, Dimension, DimensionRevision, WorldId, Wo
 import type { BlockStateCodecFailure } from '@nerima-games/mc-kernel/domain/block-state'
 import { CHUNK_HEIGHT, LightQueueUnderflowError } from '@nerima-games/mc-worldgen'
 import type { ChunkStoreRegistryApi, ChunkWriteChunkUnavailable, ChunkWriteInvalidBatch, ChunkWritePublishError, ChunkWriteTokenInvalid, PreparedChunkWrite } from '@nerima-games/mc-worldgen'
-import { Brand, Context, Effect, Layer, Ref, Result, Schema, Semaphore } from 'effect'
+import { Brand, Context, Effect, Layer, Ref, Result, Schema, SchemaIssue, Semaphore } from 'effect'
 import type { YieldableError } from 'effect/Cause'
 import { SchemaErrorSchema } from '../schema-errors.js'
+import { decodeOwnerState, ownState } from './decode-reuse.js'
 import {
   ReplicatedOwnerIdSchema,
   type ReplicatedOwnerChange,
@@ -29,7 +30,6 @@ import {
   type WorldReadSnapshot,
   ReplicatedOwnerChangeSchema,
   WorldBlockPositionSchema,
-  replicatedSnapshotSchema,
   replicatedWorldDeltaSchema,
 } from './replicated-state.js'
 
@@ -487,7 +487,7 @@ const blockWriteMismatch = (
 
 const prepareInitialOwner = (registration: ReplicatedOwnerRegistration) =>
   Effect.flatMap(Schema.decodeUnknownEffect(registration.schema)(registration.initialState), (decoded) =>
-    Effect.map(Schema.encodeUnknownEffect(registration.schema)(decoded), () => [registration.ownerId, decoded] as const),
+    Effect.map(Schema.encodeUnknownEffect(registration.schema)(decoded), () => [registration.ownerId, ownState(registration.schema, decoded)] as const),
   )
 
 const prepareCandidate = (
@@ -654,7 +654,7 @@ export const makeWorldCommitCoordinator = (
         if (state === undefined) {
           return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
         }
-        const decoded = yield* Schema.decodeUnknownEffect(schema)(state)
+        const decoded = yield* decodeOwnerState(schema, state)
         return {
           world: current.world,
           revision: current.revision,
@@ -671,7 +671,7 @@ export const makeWorldCommitCoordinator = (
         if (state === undefined) {
           return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
         }
-        const decodedState = yield* Schema.decodeUnknownEffect(schema)(state)
+        const decodedState = yield* decodeOwnerState(schema, state)
         const firstRead = decodedReads[0]
         if (firstRead !== undefined && chunkStores === undefined) {
           return yield* Effect.fail(new WorldCommitChunkStoreUnavailable({ dimension: firstRead.dimension }))
@@ -725,7 +725,9 @@ export const makeWorldCommitCoordinator = (
           nextDimensionRevisions.set(dimension, nextRevision)
         }
         const nextOwners = new Map(current.owners)
-        for (const change of preparedChanges) nextOwners.set(change.owner, change.state)
+        for (const change of preparedChanges) {
+          nextOwners.set(change.owner, ownState(registry.get(change.owner), change.state))
+        }
         const blockChanges = preparedBlockWrite === undefined
           ? []
           : preparedBlockWrite.token.changes.map(({ position, previous, next, state }) => ({
@@ -779,11 +781,13 @@ export const makeWorldCommitCoordinator = (
       if (ownerState === undefined) {
         return yield* Effect.fail(new ReplicatedOwnerUnknown({ ownerId: decodedOwnerId }))
       }
-      const currentSnapshot = yield* Schema.decodeUnknownEffect(replicatedSnapshotSchema(schema))({
+      const currentSnapshot = {
         world: current.world,
         revision: current.revision,
-        state: ownerState,
-      })
+        state: yield* decodeOwnerState(schema, ownerState).pipe(
+          Effect.mapError((error) => new Schema.SchemaError(new SchemaIssue.Pointer(['state'], error.issue))),
+        ),
+      }
       const request = yield* buildRequest(currentSnapshot)
       return yield* commitLocked(request)
     }))
