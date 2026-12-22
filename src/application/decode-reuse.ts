@@ -10,12 +10,10 @@ const isObject = (value: unknown): value is object => typeof value === 'object' 
  * Returns plain data that shares no mutable object with its input. A subtree
  * that is already frozen all the way down is returned as is.
  */
-const isolate = (value: unknown): unknown => isObject(value) ? isolateObject(value) : value
-
 const isolateObject = (value: object): object => {
   let shareable = Object.isFrozen(value)
   const isolateChild = (child: unknown): unknown => {
-    const isolated = isolate(child)
+    const isolated = isObject(child) ? isolateObject(child) : child
     if (isolated !== child) shareable = false
     return isolated
   }
@@ -24,6 +22,8 @@ const isolateObject = (value: object): object => {
     : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, isolateChild(child)]))
   return shareable ? value : copy
 }
+
+const isolate = (value: unknown): unknown => isObject(value) ? isolateObject(value) : value
 
 const ownedStates = new WeakSet<object>()
 
