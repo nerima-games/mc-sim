@@ -726,7 +726,7 @@ export const makeWorldCommitCoordinator = (
         }
         const nextOwners = new Map(current.owners)
         for (const change of preparedChanges) {
-          nextOwners.set(change.owner, ownState(registry.get(change.owner) as AnyCodec, change.state))
+          nextOwners.set(change.owner, ownState(registry.get(change.owner), change.state))
         }
         const blockChanges = preparedBlockWrite === undefined
           ? []
