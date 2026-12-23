@@ -44,7 +44,7 @@ const enchantmentsOf = (stack: NonNullable<ContainerSlot>): ReadonlyArray<readon
   const component = stack.components.storedEnchantments ?? stack.components.enchantments
   return component === undefined
     ? []
-    : Object.entries(component.levels).map(([id, level]) => [id.replace('minecraft:', ''), Number(level)] as const)
+    : Object.entries(component).map(([id, level]) => [id.replace('minecraft:', ''), Number(level)] as const)
 }
 
 /**
