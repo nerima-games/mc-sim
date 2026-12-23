@@ -13,10 +13,8 @@ import {
 import {
   type AnvilEnchantment,
 } from './anvil.js'
-import { anvilEnchantmentIdFromValidated } from './anvil-primitives.js'
 import {
   enchantmentAppliesTo,
-  enchantmentsConflict,
 } from './enchantment.js'
 import {
   ENCHANTMENT_TABLE_BOOK,
@@ -25,10 +23,18 @@ import {
   itemEnchantabilityOf,
   type EnchantmentTableCost,
   type EnchantmentTableItem,
-  type EnchantmentTableRuleId,
 } from './enchantment-table-data.js'
-import { SUPPORTED_VANILLA_ENCHANTMENT_IDS } from './enchantment-data.js'
-import { assertRandomInteger, weightedCandidate } from './enchantment-table-selection.js'
+import {
+  assertRandomInteger,
+  candidatesAtPower,
+  costAtLevelUnchecked,
+  enchantability as toEnchantability,
+  enchantmentPower,
+  enchantmentRank,
+  type EnchantmentPower,
+  modifiedEnchantmentLevel,
+  selectEnchantments,
+} from './enchantment-table-selection.js'
 
 export type EnchantmentTableRandom = Readonly<{
   readonly nextInt: (bound: number) => number
@@ -107,12 +113,6 @@ export type EnchantmentTableBookshelfCountResult = Result.Result<EnchantmentTabl
 
 const enchantmentTableBookshelfCountFromInvariant = Brand.nominal<EnchantmentTableBookshelfCount>()
 const AIR_BLOCK_ID = Option.getOrThrow(blockIdOf('air'))
-
-type Candidate = Readonly<{
-  readonly id: EnchantmentTableRuleId
-  readonly level: number
-  readonly weight: number
-}>
 
 const failure = (
   reason: EnchantmentTableFailure['reason'],
@@ -218,16 +218,6 @@ export const countEnchantmentTableBookshelves = (
   ))
 }
 
-const costAtLevelUnchecked = (cost: EnchantmentTableCost, level: number): number =>
-  cost.base + cost.perLevelAboveFirst * (level - 1)
-
-const assertRandomFloat = (random: EnchantmentTableRandom): Result.Result<number, EnchantmentTableFailure> => {
-  const value = random.nextFloat()
-  return Number.isFinite(value) && value >= 0 && value < 1
-    ? Result.succeed(value)
-    : failure('invalid-random-float', value, 'Random float must be finite and in [0, 1)')
-}
-
 const normalizeBookshelfCount = (bookshelfCount: number): Result.Result<number, EnchantmentTableFailure> =>
   Number.isSafeInteger(bookshelfCount)
     ? Result.succeed(Math.min(ENCHANTMENT_TABLE_MAX_BOOKSHELVES, Math.max(0, bookshelfCount)))
@@ -255,7 +245,7 @@ export const enchantmentTableCostAtLevel = (
   level: number,
 ): Result.Result<number, EnchantmentTableFailure> =>
   Number.isSafeInteger(level) && level >= 1
-    ? Result.succeed(costAtLevelUnchecked(cost, level))
+    ? Result.succeed(costAtLevelUnchecked(cost, enchantmentRank(level)))
     : failure('invalid-level', level, 'Enchantment level must be a positive safe integer')
 
 export const calculateEnchantmentTableLevelCost = ({
@@ -282,59 +272,9 @@ export const calculateEnchantmentTableLevelCost = ({
   return Result.succeed(powerAtSlot(power, slot, bookshelfCount))
 }
 
-const candidatesFor = (item: EnchantmentTableItem, power: number): ReadonlyArray<Candidate> => {
-  const candidates: Candidate[] = []
-
-  for (const id of SUPPORTED_VANILLA_ENCHANTMENT_IDS) {
-    const rule = enchantmentTableRuleFor(id)
-    if (rule.treasureOnly) continue
-    if (item !== ENCHANTMENT_TABLE_BOOK && !enchantmentAppliesTo(id, item)) continue
-
-    for (let level = rule.maxLevel; level >= 1; level -= 1) {
-      const minCost = costAtLevelUnchecked(rule.minCost, level)
-      const maxCost = costAtLevelUnchecked(rule.maxCost, level)
-      if (power < minCost || power > maxCost) continue
-      candidates.push({ id, level, weight: rule.weight })
-      break
-    }
-  }
-
-  return candidates
-}
-
-const selectEnchantments = (
-  candidates: ReadonlyArray<Candidate>,
-  power: number,
-  random: EnchantmentTableRandom,
-): Result.Result<ReadonlyArray<AnvilEnchantment>, EnchantmentTableError> => {
-  if (candidates.length === 0) return Result.succeed([])
-
-  const remaining = [...candidates]
-  const selected: AnvilEnchantment[] = []
-  let currentPower = power
-
-  while (remaining.length > 0) {
-    const selectedCandidate = weightedCandidate(remaining, random)
-    if (Result.isFailure(selectedCandidate)) return Result.fail(selectedCandidate.failure)
-
-    const candidate = selectedCandidate.success
-    selected.push({ id: anvilEnchantmentIdFromValidated(candidate.id), level: candidate.level })
-
-    const nextRemaining = remaining.filter(
-      (entry) => entry.id !== candidate.id && !enchantmentsConflict(entry.id, candidate.id),
-    )
-    if (nextRemaining.length === 0) break
-
-    const continuation = assertRandomInteger(random, 50)
-    if (Result.isFailure(continuation)) return Result.fail(continuation.failure)
-    if (continuation.success > currentPower) break
-
-    remaining.splice(0, remaining.length, ...nextRemaining)
-    currentPower = Math.floor(currentPower / 2)
-  }
-
-  return Result.succeed(selected)
-}
+const tableCandidates = (item: EnchantmentTableItem, power: EnchantmentPower) =>
+  candidatesAtPower(power, (id) =>
+    !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || enchantmentAppliesTo(id, item)))
 
 const offerAtSlot = (
   item: EnchantmentTableItem,
@@ -344,24 +284,16 @@ const offerAtSlot = (
 ): Result.Result<EnchantmentTableOffer, EnchantmentTableError> => {
   const levelCost = calculateEnchantmentTableLevelCost({ item, bookshelfCount, random, slot })
   if (Result.isFailure(levelCost)) return Result.fail(levelCost.failure)
-  const enchantability = itemEnchantabilityOf(item)
+  const itemEnchantability = itemEnchantabilityOf(item)
 
-  const firstBonus = assertRandomInteger(random, Math.floor(enchantability / 4) + 1)
-  if (Result.isFailure(firstBonus)) return Result.fail(firstBonus.failure)
-  const secondBonus = assertRandomInteger(random, Math.floor(enchantability / 4) + 1)
-  if (Result.isFailure(secondBonus)) return Result.fail(secondBonus.failure)
-  const firstFloat = assertRandomFloat(random)
-  if (Result.isFailure(firstFloat)) return Result.fail(firstFloat.failure)
-  const secondFloat = assertRandomFloat(random)
-  if (Result.isFailure(secondFloat)) return Result.fail(secondFloat.failure)
-
-  const bonus = 1 + firstBonus.success + secondBonus.success
-  const variation = (firstFloat.success + secondFloat.success - 1) * 0.15
-  const modifiedLevelCost = Math.min(
-    30,
-    Math.max(1, Math.round(levelCost.success + levelCost.success * variation + bonus)),
+  const modified = modifiedEnchantmentLevel(
+    enchantmentPower(levelCost.success),
+    toEnchantability(itemEnchantability),
+    random,
   )
-  const enchantments = selectEnchantments(candidatesFor(item, modifiedLevelCost), modifiedLevelCost, random)
+  if (Result.isFailure(modified)) return Result.fail(modified.failure)
+  const modifiedLevelCost = enchantmentPower(Math.min(30, modified.success))
+  const enchantments = selectEnchantments(tableCandidates(item, modifiedLevelCost), modifiedLevelCost, random)
   if (Result.isFailure(enchantments)) return Result.fail(enchantments.failure)
 
   return Result.succeed({

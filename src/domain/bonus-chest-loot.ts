@@ -3,6 +3,7 @@ import type { ItemType } from '@nerima-games/mc-kernel'
 import { CHEST_CONTAINER_CAPACITY, type ContainerSlot } from './container-storage.js'
 import { durabilityForItem } from './equipment.js'
 import { itemStack } from './inventory.js'
+import { makeLootRandom } from './loot-random.js'
 
 export type BonusChestStructureId = string & Brand.Brand<'BonusChestStructureId'>
 
@@ -31,29 +32,6 @@ const BONUS_CHEST_LOOT: ReadonlyArray<LootEntry> = [
   { item: 'cod', min: 1, max: 2 },
 ]
 
-const FNV_OFFSET = 0x811c9dc5
-const FNV_PRIME = 0x01000193
-
-const hashStructureId = (structureId: string): number => {
-  let hash = FNV_OFFSET
-  for (let index = 0; index < structureId.length; index += 1) {
-    hash = Math.imul(hash ^ structureId.charCodeAt(index), FNV_PRIME) >>> 0
-  }
-  return hash
-}
-
-/** mulberry32: a small deterministic generator, uniform in [0, 1). */
-const makeRandom = (seed: number): (() => number) => {
-  let state = seed >>> 0
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let t = state
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
-
 const slotFor = (entry: LootEntry, random: () => number): ContainerSlot => {
   const count = entry.min + Math.floor(random() * (entry.max - entry.min + 1))
   const stack = Result.getOrThrow(itemStack(entry.item, count))
@@ -65,7 +43,7 @@ const slotFor = (entry: LootEntry, random: () => number): ContainerSlot => {
  * column, so the same world always rolls the same chest and different worlds or spawn points roll differently.
  */
 export const rollBonusChestSlots = (structureId: BonusChestStructureId): ReadonlyArray<ContainerSlot> => {
-  const random = makeRandom(hashStructureId(structureId))
+  const random = makeLootRandom(structureId)
   const cells: ReadonlyArray<LootEntry | null> = [
     ...BONUS_CHEST_LOOT,
     ...Array.from({ length: CHEST_CONTAINER_CAPACITY - BONUS_CHEST_LOOT.length }, () => null),

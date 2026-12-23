@@ -96,7 +96,9 @@ describe('supported vanilla enchantment data', () => {
     expect(rule('protection')?.maxLevel).toBe(4)
     expect(rule('sharpness')?.maxLevel).toBe(5)
     expect(rule('mending')?.applicableItems).toContain('iron_sword')
-    expect(rule('aqua_affinity')?.applicableItems).toStrictEqual(['iron_helmet'])
+    expect(rule('aqua_affinity')?.applicableItems).toStrictEqual([
+      'iron_helmet', 'diamond_helmet', 'netherite_helmet', 'leather_helmet', 'gold_helmet',
+    ])
     expect(rule('silk_touch')?.incompatibleWith).toStrictEqual([AnvilEnchantmentId('fortune')])
   })
 })
