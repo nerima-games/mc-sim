@@ -28,6 +28,10 @@ import {
   assertRandomInteger,
   candidatesAtPower,
   costAtLevelUnchecked,
+  enchantability as toEnchantability,
+  enchantmentPower,
+  enchantmentRank,
+  type EnchantmentPower,
   modifiedEnchantmentLevel,
   selectEnchantments,
 } from './enchantment-table-selection.js'
@@ -241,7 +245,7 @@ export const enchantmentTableCostAtLevel = (
   level: number,
 ): Result.Result<number, EnchantmentTableFailure> =>
   Number.isSafeInteger(level) && level >= 1
-    ? Result.succeed(costAtLevelUnchecked(cost, level))
+    ? Result.succeed(costAtLevelUnchecked(cost, enchantmentRank(level)))
     : failure('invalid-level', level, 'Enchantment level must be a positive safe integer')
 
 export const calculateEnchantmentTableLevelCost = ({
@@ -268,7 +272,7 @@ export const calculateEnchantmentTableLevelCost = ({
   return Result.succeed(powerAtSlot(power, slot, bookshelfCount))
 }
 
-const tableCandidates = (item: EnchantmentTableItem, power: number) =>
+const tableCandidates = (item: EnchantmentTableItem, power: EnchantmentPower) =>
   candidatesAtPower(power, (id) =>
     !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || enchantmentAppliesTo(id, item)))
 
@@ -280,11 +284,15 @@ const offerAtSlot = (
 ): Result.Result<EnchantmentTableOffer, EnchantmentTableError> => {
   const levelCost = calculateEnchantmentTableLevelCost({ item, bookshelfCount, random, slot })
   if (Result.isFailure(levelCost)) return Result.fail(levelCost.failure)
-  const enchantability = itemEnchantabilityOf(item)
+  const itemEnchantability = itemEnchantabilityOf(item)
 
-  const modified = modifiedEnchantmentLevel(levelCost.success, enchantability, random)
+  const modified = modifiedEnchantmentLevel(
+    enchantmentPower(levelCost.success),
+    toEnchantability(itemEnchantability),
+    random,
+  )
   if (Result.isFailure(modified)) return Result.fail(modified.failure)
-  const modifiedLevelCost = Math.min(30, modified.success)
+  const modifiedLevelCost = enchantmentPower(Math.min(30, modified.success))
   const enchantments = selectEnchantments(tableCandidates(item, modifiedLevelCost), modifiedLevelCost, random)
   if (Result.isFailure(enchantments)) return Result.fail(enchantments.failure)
 

@@ -1,4 +1,5 @@
 import type { ItemType } from '@nerima-games/mc-kernel'
+import { Brand } from 'effect'
 
 /**
  * Chest loot per structure, one entry per chest name mc-worldgen writes.
@@ -8,20 +9,31 @@ import type { ItemType } from '@nerima-games/mc-kernel'
  * and pools holding only such items are omitted. Values with no 26.3 counterpart are marked below.
  */
 
+/** A weight, stack count, roll count or enchanting level written in a table. */
+export type LootAmount = number & Brand.Brand<'LootAmount'>
+const amount = Brand.nominal<LootAmount>()
+
+/** The share of durability an item has left, where 1 is undamaged. */
+export type DurabilityFraction = number & Brand.Brand<'DurabilityFraction'>
+const fraction = Brand.nominal<DurabilityFraction>()
+
 export type StructureLootEnchant =
   | Readonly<{ _tag: 'One' }>
   | Readonly<{ _tag: 'Only'; id: 'soul_speed' | 'swift_sneak' }>
-  | Readonly<{ _tag: 'AtLevel'; min: number; max: number }>
+  | Readonly<{ _tag: 'AtLevel'; min: LootAmount; max: LootAmount }>
 
-type ItemOptions = Readonly<{ remaining?: readonly [number, number]; enchant?: StructureLootEnchant }>
+type ItemOptions = Readonly<{
+  remaining?: readonly [DurabilityFraction, DurabilityFraction]
+  enchant?: StructureLootEnchant
+}>
 
 export type StructureLootEntry =
-  | Readonly<{ _tag: 'Empty'; weight: number }>
-  | (Readonly<{ _tag: 'Item'; item: ItemType; weight: number; min: number; max: number }> & ItemOptions)
+  | Readonly<{ _tag: 'Empty'; weight: LootAmount }>
+  | (Readonly<{ _tag: 'Item'; item: ItemType; weight: LootAmount; min: LootAmount; max: LootAmount }> & ItemOptions)
 
 export type StructureLootPool = Readonly<{
-  minRolls: number
-  maxRolls: number
+  minRolls: LootAmount
+  maxRolls: LootAmount
   entries: ReadonlyArray<StructureLootEntry>
 }>
 
@@ -29,17 +41,21 @@ export type StructureLootTable = ReadonlyArray<StructureLootPool>
 
 const ONE: StructureLootEnchant = { _tag: 'One' }
 const only = (id: 'soul_speed' | 'swift_sneak'): StructureLootEnchant => ({ _tag: 'Only', id })
-const atLevel = (min: number, max: number): StructureLootEnchant => ({ _tag: 'AtLevel', min, max })
-const empty = (weight: number): StructureLootEntry => ({ _tag: 'Empty', weight })
+const atLevel = (min: number, max: number): StructureLootEnchant =>
+  ({ _tag: 'AtLevel', min: amount(min), max: amount(max) })
+const left = (min: number, max: number): readonly [DurabilityFraction, DurabilityFraction] =>
+  [fraction(min), fraction(max)]
+const empty = (weight: number): StructureLootEntry => ({ _tag: 'Empty', weight: amount(weight) })
 const item = (
   type: ItemType,
   weight: number,
   min: number,
   max: number,
   options: ItemOptions = {},
-): StructureLootEntry => ({ _tag: 'Item', item: type, weight, min, max, ...options })
+): StructureLootEntry =>
+  ({ _tag: 'Item', item: type, weight: amount(weight), min: amount(min), max: amount(max), ...options })
 const pool = (minRolls: number, maxRolls: number, entries: ReadonlyArray<StructureLootEntry>): StructureLootPool =>
-  ({ minRolls, maxRolls, entries })
+  ({ minRolls: amount(minRolls), maxRolls: amount(maxRolls), entries })
 
 const DESERT_PYRAMID: StructureLootTable = [
   pool(2, 4, [
@@ -306,7 +322,7 @@ const ANCIENT_CITY: StructureLootTable = [
       empty(1),
       item('compass', 2, 1, 1),
       empty(2),
-      item('diamond_hoe', 2, 1, 1, { remaining: [0.8, 1.0], enchant: atLevel(30, 50) }),
+      item('diamond_hoe', 2, 1, 1, { remaining: left(0.8, 1.0), enchant: atLevel(30, 50) }),
       empty(2),
       empty(2),
       item('leather', 2, 1, 5),
@@ -336,8 +352,8 @@ const TRIAL_CHAMBERS: StructureLootTable = [
   pool(1, 3, [
       item('diamond_block', 1, 1, 1),
       item('emerald_block', 5, 1, 3),
-      item('diamond_axe', 5, 1, 1, { remaining: [0.1, 0.5] }),
-      item('diamond_pickaxe', 5, 1, 1, { remaining: [0.1, 0.5] }),
+      item('diamond_axe', 5, 1, 1, { remaining: left(0.1, 0.5) }),
+      item('diamond_pickaxe', 5, 1, 1, { remaining: left(0.1, 0.5) }),
       item('diamond', 10, 1, 2),
       empty(20),
       item('amethyst_shard', 20, 8, 20),
@@ -408,7 +424,7 @@ const BASTION_REMNANT: StructureLootTable = [
       item('enchanted_book', 10, 1, 1, { enchant: only('soul_speed') }),
   ]),
   pool(2, 2, [
-      item('iron_sword', 2, 1, 1, { remaining: [0.1, 0.9], enchant: ONE }),
+      item('iron_sword', 2, 1, 1, { remaining: left(0.1, 0.9), enchant: ONE }),
       item('iron_block', 2, 1, 1),
       item('gold_boots', 1, 1, 1, { enchant: only('soul_speed') }),
       item('gold_axe', 1, 1, 1, { enchant: ONE }),

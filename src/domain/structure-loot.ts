@@ -1,11 +1,14 @@
 import { Brand, Result, Schema } from 'effect'
 import { SUPPORTED_VANILLA_ENCHANTMENT_RULES, type ItemType } from '@nerima-games/mc-kernel'
+import { itemComponents } from '@nerima-games/mc-kernel/domain/item-components'
 import { enchantmentsComponent, storedEnchantmentsComponent } from '@nerima-games/mc-kernel/domain/item-enchantments'
 import { CHEST_CONTAINER_CAPACITY, type ContainerSlot } from './container-storage.js'
 import { SUPPORTED_VANILLA_ENCHANTMENT_IDS, type SupportedVanillaEnchantmentId } from './enchantment-data.js'
 import { enchantmentTableRuleFor, itemEnchantabilityOf } from './enchantment-table-data.js'
 import {
   candidatesAtPower,
+  enchantability as toEnchantability,
+  enchantmentPower,
   modifiedEnchantmentLevel,
   selectEnchantments,
   weightedCandidate,
@@ -93,11 +96,15 @@ const enchantmentsFor = (
     return [withRandomLevel(pick(accepted, random), random)]
   }
   const tableRandom = enchantmentRandomOf(random)
-  const enchantability = isBook
+  const itemEnchantability = isBook
     ? itemEnchantabilityOf('book')
     : LOOT_ONLY_ENCHANTABILITY[item] ?? itemEnchantabilityOf(item)
   const power = Result.getOrThrow(
-    modifiedEnchantmentLevel(between(enchant.min, enchant.max, random), enchantability, tableRandom),
+    modifiedEnchantmentLevel(
+      enchantmentPower(between(enchant.min, enchant.max, random)),
+      toEnchantability(itemEnchantability),
+      tableRandom,
+    ),
   )
   const candidates = candidatesAtPower(
     power,
@@ -107,13 +114,13 @@ const enchantmentsFor = (
 }
 
 const componentsFor = (entry: LootItem, random: () => number) => {
-  if (entry.enchant === undefined) return {}
+  if (entry.enchant === undefined) return undefined
   const levels = Object.fromEntries(
     enchantmentsFor(entry.item, entry.enchant, random).map(({ id, level }) => [`minecraft:${id}`, level]),
   )
-  return entry.item === 'enchanted_book'
+  return Result.getOrThrow(itemComponents(entry.item, entry.item === 'enchanted_book'
     ? { storedEnchantments: Result.getOrThrow(storedEnchantmentsComponent(levels)) }
-    : { enchantments: Result.getOrThrow(enchantmentsComponent(levels)) }
+    : { enchantments: Result.getOrThrow(enchantmentsComponent(levels)) }))
 }
 
 /** Like vanilla `set_damage`, the fraction is the durability left, so 1 is an undamaged item. */
@@ -127,7 +134,8 @@ const durabilityFor = (entry: LootItem, random: () => number) => {
 
 const slotFor = (entry: LootItem, random: () => number): ContainerSlot => {
   const count = between(entry.min, entry.max, random)
-  const stack = Result.getOrThrow(itemStack(entry.item, count, { components: componentsFor(entry, random) }))
+  const components = componentsFor(entry, random)
+  const stack = Result.getOrThrow(itemStack(entry.item, count, components === undefined ? {} : { components }))
   return { ...stack, durability: durabilityFor(entry, random) }
 }
 

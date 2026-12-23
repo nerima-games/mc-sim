@@ -12,8 +12,11 @@ const hashSeed = (seed: string): number => {
   return hash
 }
 
+/** Returns the next value, uniform in [0, 1). */
+export type LootRandom = () => number
+
 /** mulberry32 seeded by the FNV-1a hash of `seed`: a small deterministic generator, uniform in [0, 1). */
-export const makeLootRandom = (seed: BonusChestStructureId | StructureLootSeed): (() => number) => {
+export const makeLootRandom = (seed: BonusChestStructureId | StructureLootSeed): LootRandom => {
   let state = hashSeed(seed)
   return () => {
     state = (state + 0x6d2b79f5) >>> 0

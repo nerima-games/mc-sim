@@ -1,4 +1,4 @@
-import { Result } from 'effect'
+import { Brand, Result } from 'effect'
 import type { AnvilEnchantment } from './anvil.js'
 import { anvilEnchantmentIdFromValidated } from './anvil-primitives.js'
 import { SUPPORTED_VANILLA_ENCHANTMENT_IDS, type SupportedVanillaEnchantmentId } from './enchantment-data.js'
@@ -9,6 +9,16 @@ import {
 } from './enchantment-table-data.js'
 import type { EnchantmentTableError, EnchantmentTableFailure, EnchantmentTableRandom } from './enchantment-table.js'
 import { enchantmentsConflict } from './enchantment.js'
+
+/** An enchanting level or cost that selection compares against cost ranges. */
+export type EnchantmentPower = number & Brand.Brand<'EnchantmentPower'>
+export const enchantmentPower = Brand.nominal<EnchantmentPower>()
+
+export type EnchantmentRank = number & Brand.Brand<'EnchantmentRank'>
+export const enchantmentRank = Brand.nominal<EnchantmentRank>()
+
+export type Enchantability = number & Brand.Brand<'Enchantability'>
+export const enchantability = Brand.nominal<Enchantability>()
 
 export type WeightedCandidate = Readonly<{ readonly weight: number }>
 
@@ -54,8 +64,8 @@ type Candidate = Readonly<{
   readonly weight: number
 }>
 
-export const costAtLevelUnchecked = (cost: EnchantmentTableCost, level: number): number =>
-  cost.base + cost.perLevelAboveFirst * (level - 1)
+export const costAtLevelUnchecked = (cost: EnchantmentTableCost, level: EnchantmentRank): EnchantmentPower =>
+  enchantmentPower(cost.base + cost.perLevelAboveFirst * (level - 1))
 
 const assertRandomFloat = (random: EnchantmentTableRandom): Result.Result<number, EnchantmentTableFailure> => {
   const value = random.nextFloat()
@@ -71,13 +81,13 @@ const assertRandomFloat = (random: EnchantmentTableRandom): Result.Result<number
 
 /** The level selection runs at: the base level raised by enchantability, then varied by up to 15 percent. */
 export const modifiedEnchantmentLevel = (
-  levelCost: number,
-  enchantability: number,
+  levelCost: EnchantmentPower,
+  itemEnchantability: Enchantability,
   random: EnchantmentTableRandom,
-): Result.Result<number, EnchantmentTableFailure> => {
-  const firstBonus = assertRandomInteger(random, Math.floor(enchantability / 4) + 1)
+): Result.Result<EnchantmentPower, EnchantmentTableFailure> => {
+  const firstBonus = assertRandomInteger(random, Math.floor(itemEnchantability / 4) + 1)
   if (Result.isFailure(firstBonus)) return Result.fail(firstBonus.failure)
-  const secondBonus = assertRandomInteger(random, Math.floor(enchantability / 4) + 1)
+  const secondBonus = assertRandomInteger(random, Math.floor(itemEnchantability / 4) + 1)
   if (Result.isFailure(secondBonus)) return Result.fail(secondBonus.failure)
   const firstFloat = assertRandomFloat(random)
   if (Result.isFailure(firstFloat)) return Result.fail(firstFloat.failure)
@@ -86,12 +96,12 @@ export const modifiedEnchantmentLevel = (
 
   const bonus = 1 + firstBonus.success + secondBonus.success
   const variation = (firstFloat.success + secondFloat.success - 1) * 0.15
-  return Result.succeed(Math.max(1, Math.round(levelCost + levelCost * variation + bonus)))
+  return Result.succeed(enchantmentPower(Math.max(1, Math.round(levelCost + levelCost * variation + bonus))))
 }
 
 /** For each eligible enchantment, its highest level whose cost range holds `power`. */
 export const candidatesAtPower = (
-  power: number,
+  power: EnchantmentPower,
   isEligible: (id: SupportedVanillaEnchantmentId) => boolean,
 ): ReadonlyArray<Candidate> => {
   const candidates: Candidate[] = []
@@ -101,8 +111,8 @@ export const candidatesAtPower = (
     const rule = enchantmentTableRuleFor(id)
 
     for (let level = rule.maxLevel; level >= 1; level -= 1) {
-      const minCost = costAtLevelUnchecked(rule.minCost, level)
-      const maxCost = costAtLevelUnchecked(rule.maxCost, level)
+      const minCost = costAtLevelUnchecked(rule.minCost, enchantmentRank(level))
+      const maxCost = costAtLevelUnchecked(rule.maxCost, enchantmentRank(level))
       if (power < minCost || power > maxCost) continue
       candidates.push({ id, level, weight: rule.weight })
       break
@@ -114,14 +124,14 @@ export const candidatesAtPower = (
 
 export const selectEnchantments = (
   candidates: ReadonlyArray<Candidate>,
-  power: number,
+  power: EnchantmentPower,
   random: EnchantmentTableRandom,
 ): Result.Result<ReadonlyArray<AnvilEnchantment>, EnchantmentTableError> => {
   if (candidates.length === 0) return Result.succeed([])
 
   const remaining = [...candidates]
   const selected: AnvilEnchantment[] = []
-  let currentPower = power
+  let currentPower: number = power
 
   while (remaining.length > 0) {
     const selectedCandidate = weightedCandidate(remaining, random)
