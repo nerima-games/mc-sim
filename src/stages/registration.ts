@@ -560,8 +560,12 @@ export const simStages = (
         const accumulatedFallDistance = yield* Effect.orDie(
           Effect.fromResult(BlockLength.result(priorAccumulatedFallDistance)),
         )
+        // Java halves the fall distance before each move that starts in lava.
         const fallTrackingBefore: FallTrackingState = {
-          accumulatedFallDistance,
+          accumulatedFallDistance:
+            contextBefore.fluid === 'lava'
+              ? yield* Effect.orDie(Effect.fromResult(BlockLength.result(accumulatedFallDistance * 0.5)))
+              : accumulatedFallDistance,
           isGrounded: wasGrounded,
         }
         const fallTracking = yield* Effect.orDie(
@@ -569,7 +573,7 @@ export const simStages = (
         )
 
         // The context at the resolved position serves two readers: fall tracking, which
-        // forgets the fall while the body is in water or on a ladder, and friction, which
+        // forgets the fall while the body is in water or on a ladder, and friction or fluid drag, which
         // slows a body that just stepped onto ice or off a ladder by where it ended up.
         const contextAfter = flying
           ? FLIGHT_CONTEXT
@@ -578,7 +582,7 @@ export const simStages = (
             )
         const onClimbable = yield* Effect.orDie(Effect.fromResult(isOnClimbable(contextAfter)))
         // Vanilla clears the fall distance every tick the body is flying, in water or on a ladder.
-        if (flying || contextAfter.inFluid || onClimbable) {
+        if (flying || contextAfter.fluid === 'water' || onClimbable) {
           // `landingImpact` was already cleared at the start of the tick.
           yield* Ref.set(state.accumulatedFallDistance, 0)
         } else {
