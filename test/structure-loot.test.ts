@@ -53,7 +53,8 @@ const enchantmentsOf = (stack: NonNullable<ContainerSlot>): ReadonlyArray<readon
 
 /**
  * Chest probability in percent, written out from the loot design tables for the items listed on exactly one
- * row, so the data under test is not its own oracle. Shipwreck and the invented tables have no such column.
+ * row, so the data under test is not its own oracle. The invented tables have no such column. A shipwreck chest
+ * takes either of two tables, so each of its items appears half as often as in its own table.
  */
 const MANSION = {
   golden_apple: 25.5, enchanted_golden_apple: 3.7, diamond_hoe: 25.5, diamond_chestplate: 9.1,
@@ -65,6 +66,14 @@ const END_CITY = {
   diamond_boots: 12.7, diamond_chestplate: 12.7, diamond_leggings: 12.7, diamond_helmet: 12.7,
   diamond_pickaxe: 12.7, diamond_shovel: 12.7, iron_sword: 12.7, iron_boots: 12.7, iron_chestplate: 12.7,
   iron_leggings: 12.7, iron_helmet: 12.7, iron_pickaxe: 12.7, iron_shovel: 12.7,
+}
+const SUPPLY_PERCENT = {
+  paper: 46.4, potato: 42.1, poisonous_potato: 42.1, carrot: 42.1, wheat: 42.1, coal: 37.3, rotten_flesh: 32.2,
+  gunpowder: 20.8, tnt: 7.5, leather_helmet: 20.8, leather_chestplate: 20.8, leather_leggings: 20.8,
+  leather_boots: 20.8,
+}
+const TREASURE_PERCENT = {
+  iron_ingot: 97.4, gold_ingot: 26.5, emerald: 73.7, diamond: 14.1, gold_nugget: 36.6, lapis_lazuli: 61.5,
 }
 const CHEST_PERCENT: Partial<Record<StructureLootName, Readonly<Record<string, number>>>> = {
   'desert-pyramid': {
@@ -134,10 +143,109 @@ const CHEST_PERCENT: Partial<Record<StructureLootName, Readonly<Record<string, n
   },
   'end-city': END_CITY,
   'end-ship': { ...END_CITY, elytra: 100 },
+  shipwreck: Object.fromEntries(
+    Object.entries({ ...SUPPLY_PERCENT, ...TREASURE_PERCENT }).map(([item, percent]) => [item, percent / 2]),
+  ),
 }
 
-/** Smallest and largest count one stack may hold, where a table invented for this repo states them. */
-const INVENTED_COUNTS: Partial<Record<StructureLootName, Readonly<Record<string, readonly [number, number]>>>> = {
+type Ranges = Readonly<Record<string, readonly [number, number]>>
+
+/**
+ * Smallest and largest count of one stack for every item a chest may hold, written out from the loot design
+ * tables. A shipwreck chest draws one of two tables that share no item.
+ */
+const MANSION_COUNTS: Ranges = {
+  golden_apple: [1, 1], enchanted_golden_apple: [1, 1], diamond_hoe: [1, 1], diamond_chestplate: [1, 1],
+  enchanted_book: [1, 1], iron_ingot: [1, 4], gold_ingot: [1, 4], bread: [1, 1], wheat: [1, 4],
+  bucket: [1, 1], redstone_dust: [1, 4], coal: [1, 4], bone: [1, 8], gunpowder: [1, 8], rotten_flesh: [1, 8],
+  string: [1, 8],
+}
+const END_CITY_COUNTS: Ranges = {
+  diamond: [2, 7], iron_ingot: [4, 8], gold_ingot: [2, 7], emerald: [2, 6], saddle: [1, 1],
+  diamond_sword: [1, 1], diamond_boots: [1, 1], diamond_chestplate: [1, 1], diamond_leggings: [1, 1],
+  diamond_helmet: [1, 1], diamond_pickaxe: [1, 1], diamond_shovel: [1, 1], iron_sword: [1, 1],
+  iron_boots: [1, 1], iron_chestplate: [1, 1], iron_leggings: [1, 1], iron_helmet: [1, 1],
+  iron_pickaxe: [1, 1], iron_shovel: [1, 1],
+}
+const TABLE_COUNTS: Readonly<Record<StructureLootName, Ranges>> = {
+  'desert-pyramid': {
+    diamond: [1, 3], iron_ingot: [1, 5], gold_ingot: [2, 7], emerald: [1, 3], bone: [1, 8], spider_eye: [1, 3],
+    rotten_flesh: [1, 8], leather: [1, 5], enchanted_book: [1, 1], golden_apple: [1, 1],
+    enchanted_golden_apple: [1, 1], gunpowder: [1, 8], string: [1, 8], sand: [1, 8],
+  },
+  'jungle-pyramid': {
+    diamond: [1, 3], iron_ingot: [1, 5], gold_ingot: [2, 7], emerald: [1, 3], bone: [4, 6],
+    rotten_flesh: [3, 7], leather: [1, 5], enchanted_book: [1, 1],
+  },
+  shipwreck: {
+    paper: [1, 12], potato: [2, 6], poisonous_potato: [2, 6], carrot: [4, 8], wheat: [8, 21], coal: [2, 8],
+    rotten_flesh: [5, 24], gunpowder: [1, 5], tnt: [1, 2], leather_helmet: [1, 1], leather_chestplate: [1, 1],
+    leather_leggings: [1, 1], leather_boots: [1, 1], iron_ingot: [1, 5], gold_ingot: [1, 5], emerald: [1, 5],
+    diamond: [1, 1], gold_nugget: [1, 10], lapis_lazuli: [1, 10],
+  },
+  stronghold: {
+    ender_pearl: [1, 1], diamond: [1, 3], iron_ingot: [1, 5], gold_ingot: [1, 3], redstone_dust: [4, 9],
+    bread: [1, 3], apple: [1, 3], iron_pickaxe: [1, 1], iron_sword: [1, 1], iron_chestplate: [1, 1],
+    iron_helmet: [1, 1], iron_leggings: [1, 1], iron_boots: [1, 1], golden_apple: [1, 1], leather: [1, 5],
+    enchanted_book: [1, 1],
+  },
+  mineshaft: {
+    golden_apple: [1, 1], enchanted_golden_apple: [1, 1], name_tag: [1, 1], enchanted_book: [1, 1],
+    iron_pickaxe: [1, 1], iron_ingot: [1, 5], gold_ingot: [1, 3], redstone_dust: [4, 9], lapis_lazuli: [4, 9],
+    diamond: [1, 2], coal: [3, 8], bread: [1, 3], glow_berries: [3, 6], rail: [4, 8], powered_rail: [1, 4],
+    torch: [1, 16],
+  },
+  igloo: {
+    apple: [1, 3], coal: [1, 4], gold_nugget: [1, 3], stone_axe: [1, 1], rotten_flesh: [1, 1], emerald: [1, 1],
+    wheat: [2, 3], golden_apple: [1, 1],
+  },
+  village: {
+    gold_nugget: [1, 3], dandelion: [1, 1], poppy: [1, 1], potato: [1, 7], bread: [1, 4], apple: [1, 5],
+    book: [1, 1], feather: [1, 1], emerald: [1, 4], sapling: [1, 2],
+  },
+  'pillager-outpost': {
+    wheat: [3, 5], potato: [2, 5], carrot: [3, 5], string: [1, 6], arrow: [2, 7], iron_ingot: [1, 3],
+    enchanted_book: [1, 1],
+  },
+  'buried-treasure': {
+    iron_ingot: [1, 4], gold_ingot: [1, 4], tnt: [1, 2], emerald: [4, 8], diamond: [1, 2],
+    leather_chestplate: [1, 1], iron_sword: [1, 1], cooked_cod: [2, 4], cooked_salmon: [2, 4],
+  },
+  'ocean-ruin': {
+    coal: [1, 4], stone_axe: [1, 1], rotten_flesh: [1, 1], emerald: [1, 1], wheat: [2, 3],
+    leather_chestplate: [1, 1], gold_helmet: [1, 1], fishing_rod: [1, 1],
+  },
+  'ancient-city': {
+    enchanted_golden_apple: [1, 2], compass: [1, 1], diamond_hoe: [1, 1], leather: [1, 5],
+    diamond_leggings: [1, 1], enchanted_book: [1, 1], amethyst_shard: [1, 15], glow_berries: [1, 15],
+    iron_leggings: [1, 1], book: [3, 10], bone: [1, 15], coal: [6, 15], potion_of_regeneration: [1, 1],
+  },
+  'trial-chambers': {
+    diamond_block: [1, 1], emerald_block: [1, 3], diamond_axe: [1, 1], diamond_pickaxe: [1, 1],
+    diamond: [1, 2], amethyst_shard: [8, 20], iron_block: [1, 2],
+  },
+  'ruined-nether-portal': {
+    obsidian: [1, 2], flint: [1, 4], flint_and_steel: [1, 1], fire_charge: [1, 1], golden_apple: [1, 1],
+    gold_nugget: [4, 24], gold_sword: [1, 1], gold_axe: [1, 1], gold_hoe: [1, 1], gold_shovel: [1, 1],
+    gold_pickaxe: [1, 1], gold_boots: [1, 1], gold_chestplate: [1, 1], gold_helmet: [1, 1],
+    gold_leggings: [1, 1], glistering_melon_slice: [4, 12], golden_carrot: [4, 12], clock: [1, 1],
+    gold_ingot: [2, 8], enchanted_golden_apple: [1, 1], gold_block: [1, 2],
+  },
+  'nether-fortress': {
+    diamond: [1, 3], iron_ingot: [1, 5], gold_ingot: [1, 3], gold_sword: [1, 1], gold_chestplate: [1, 1],
+    flint_and_steel: [1, 1], nether_wart: [3, 7], saddle: [1, 1], obsidian: [2, 4],
+  },
+  'bastion-remnant': {
+    diamond_pickaxe: [1, 1], diamond_shovel: [1, 1], netherite_scrap: [1, 1], golden_carrot: [6, 17],
+    golden_apple: [1, 1], enchanted_book: [1, 1], iron_sword: [1, 1], iron_block: [1, 1], gold_boots: [1, 1],
+    gold_axe: [1, 1], gold_block: [1, 1], gold_ingot: [1, 6], iron_ingot: [1, 6], gold_sword: [1, 1],
+    gold_chestplate: [1, 1], gold_helmet: [1, 1], gold_leggings: [1, 1], obsidian: [4, 6], gold_nugget: [2, 8],
+    string: [4, 6], arrow: [5, 17], cooked_porkchop: [1, 1], netherite_upgrade_smithing_template: [1, 1],
+  },
+  'end-city': END_CITY_COUNTS,
+  'end-ship': { ...END_CITY_COUNTS, elytra: [1, 1] },
+  'woodland-mansion': MANSION_COUNTS,
+  'woodland-mansion-single-chunk': MANSION_COUNTS,
   'ocean-monument': {
     gold_ingot: [1, 5], prismarine_shard: [1, 4], cod: [1, 3], salmon: [1, 3], ink_sac: [1, 4],
     lapis_lazuli: [1, 10],
@@ -181,23 +289,30 @@ describe('structure loot', () => {
     }
   }, 60_000)
 
-  it.each(STRUCTURE_LOOT_NAMES)('%s keeps counts and durability valid', (name) => {
-    const counts = INVENTED_COUNTS[name]
-    const all = draws(name).flatMap(stacks)
-    expect(all.length).toBeGreaterThan(0)
-    for (const stack of all) {
-      expect(stack.count).toBeGreaterThanOrEqual(1)
+  it.each(STRUCTURE_LOOT_NAMES)('%s holds exactly its items, in counts spanning their ranges', (name) => {
+    const seen: Record<string, [number, number]> = {}
+    for (const stack of draws(name, DRAWS).flatMap(stacks)) {
+      const [min, max] = seen[stack.item] ?? [stack.count, stack.count]
+      seen[stack.item] = [Math.min(min, stack.count), Math.max(max, stack.count)]
       expect(stack.count).toBeLessThanOrEqual(maxStackCountForStack(stack))
       expect(isDamageableItemType(stack.item)
         ? isValidDurabilityForItem(stack.item, stack.durability)
         : stack.durability === null).toBe(true)
-      if (counts === undefined) continue
-      const range = counts[stack.item]
-      expect(range, stack.item).toBeDefined()
-      expect(stack.count).toBeGreaterThanOrEqual(range![0])
-      expect(stack.count).toBeLessThanOrEqual(range![1])
     }
-  })
+    expect(seen).toStrictEqual(TABLE_COUNTS[name])
+  }, 60_000)
+
+  it('fills each shipwreck chest from one of its two tables, about half from each', () => {
+    const chests = draws('shipwreck', DRAWS).map((slots) => stacks(slots).map((slot) => slot.item))
+    const from = (table: Readonly<Record<string, number>>) =>
+      chests.filter((items) => items.length > 0 && items.every((item) => item in table)).length / DRAWS * 100
+    const supply = from(SUPPLY_PERCENT)
+    const treasure = from(TREASURE_PERCENT)
+    expect(chests.every((items) =>
+      items.every((item) => item in SUPPLY_PERCENT) || items.every((item) => item in TREASURE_PERCENT))).toBe(true)
+    expect(Math.abs(supply - 50)).toBeLessThanOrEqual(2)
+    expect(Math.abs(treasure - 50)).toBeLessThanOrEqual(2)
+  }, 60_000)
 
   it.each([
     ['ancient-city', 'diamond_hoe', 0.8, 1],
