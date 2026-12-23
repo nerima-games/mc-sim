@@ -15,7 +15,7 @@ import {
   type FluidMotionCoefficients,
   type MovementConfig,
   type MovementContext,
-  type MovementFactor,
+  MovementFactor,
   type MovementInput,
   type ResolveError,
   type ResolveOptions,
@@ -27,6 +27,7 @@ import {
   NonNegativeTickCount,
   PositionAxis,
   fluidKindOfBlockId,
+  type FluidKind,
 } from '@nerima-games/mc-kernel'
 
 /**
@@ -76,15 +77,17 @@ const cellsOverlapping = (min: number, max: number): ReadonlyArray<number> => {
  * Block identity comes from `blockIdAt` (on the resolve options or on the
  * environment). Without it the surface and overlap blocks are unknown, so
  * ice, soul sand and ladders by identity do not apply, while `climbable` still
- * follows block capabilities. `inFluid` is true while the body overlaps water
- * (by id); this stage has no fluid levels to ask, so a submerged body counts as fully
- * in water, and lava is not a fluid here.
+ * follows block capabilities. `fluid` names the fluid the body overlaps (by id), water
+ * winning over lava as in Java's `travelInFluid`, and `inFluid` is true for either. This
+ * stage has no fluid levels to ask, so an overlapping body counts as fully submerged.
  */
+export type StageMovementContext = MovementContext & Readonly<{ readonly fluid: FluidKind | null }>
+
 export const movementContextAt = (
   options: ResolveOptions,
   body: Body,
   isGrounded: boolean,
-): Result.Result<MovementContext, ResolveError> => {
+): Result.Result<StageMovementContext, ResolveError> => {
   const halfHeight = Number(options.halfHeight)
   const centreY = body.y
   const box = entityAABB(
@@ -98,9 +101,10 @@ export const movementContextAt = (
     Result.flatMap(sampleBlockHazards(aabb, options.environment), (hazards) => {
       const blockIdAt = options.blockIdAt ?? options.environment.blockIdAt
       if (blockIdAt === undefined) {
-        return Result.succeed<MovementContext>({
+        return Result.succeed<StageMovementContext>({
           isGrounded,
           inFluid: false,
+          fluid: null,
           climbable: hazards.climbable,
           surfaceBlockId: null,
           movementBlockIds: [],
@@ -134,13 +138,17 @@ export const movementContextAt = (
           const movementBlockIds = overlappingIds.flatMap((id) => (id === null ? [] : [id]))
           return Result.map(
             Result.all(movementBlockIds.map((id) => fluidKindOfBlockId(id))),
-            (fluids): MovementContext => ({
-              isGrounded,
-              inFluid: fluids.includes('water'),
-              climbable: hazards.climbable,
-              surfaceBlockId,
-              movementBlockIds,
-            }),
+            (fluids): StageMovementContext => {
+              const fluid = fluids.includes('water') ? 'water' : fluids.includes('lava') ? 'lava' : null
+              return {
+                isGrounded,
+                inFluid: fluid !== null,
+                fluid,
+                climbable: hazards.climbable,
+                surfaceBlockId,
+                movementBlockIds,
+              }
+            },
           )
         },
       )
@@ -207,6 +215,25 @@ const INERT_FLUID = {
   buoyancyAcceleration: NO_ACCELERATION,
   flowAcceleration: NO_ACCELERATION,
 } as const
+
+/** A body that overlaps lava is treated as fully in it, like `FULL_WATER`. */
+export const FULL_LAVA: FluidEffects = { waterVolume: 0, lavaVolume: 1, flow: { x: 0, y: 0, z: 0 } }
+
+/** `Fluids.LAVA.getDrag()`: the per-tick horizontal multiplier of Java's `travelInLava`. */
+const LAVA_SLOW_DOWN = 0.5
+
+/**
+ * Horizontal lava drag for `applyFluidMotion`, converted like the water one. Java applies no
+ * movement efficiency in lava, and vertical speed is left alone as in water.
+ */
+export const lavaMotionCoefficients = (): Result.Result<FluidMotionCoefficients, Brand.BrandError> =>
+  Result.map(
+    PerSecond.result(-Math.log(LAVA_SLOW_DOWN) * TICKS_PER_SECOND),
+    (dragPerSecond): FluidMotionCoefficients => ({
+      water: INERT_FLUID,
+      lava: { ...INERT_FLUID, dragPerSecond, dragPerSecondY: NO_DRAG },
+    }),
+  )
 
 /**
  * Horizontal water drag for `applyFluidMotion`. Java multiplies horizontal speed by 0.8 each
@@ -295,9 +322,10 @@ export const FLIGHT_VERTICAL_SPEED: BlocksPerSecond = BlocksPerSecond(
  * this neutral context instead of reading the world, so water, ladders, soul sand, ice and cobwebs
  * do nothing.
  */
-export const FLIGHT_CONTEXT: MovementContext = {
+export const FLIGHT_CONTEXT: StageMovementContext = {
   isGrounded: false,
   inFluid: false,
+  fluid: null,
   climbable: false,
   surfaceBlockId: null,
   movementBlockIds: [],
@@ -307,25 +335,29 @@ export const FLIGHT_CONTEXT: MovementContext = {
 export const NO_GRAVITY: IntegrationOptions = { gravityY: BlocksPerSecondSquared(0) }
 
 /**
- * The configuration `applyMovementInput` runs with this tick: flight, water, or the plain one.
- * Flight wins over water, as Java's `isAffectedByFluids` is off while flying.
+ * The configuration `applyMovementInput` runs with this tick: flight, water, lava, or the plain
+ * one. Flight wins over fluids, as Java's `isAffectedByFluids` is off while flying. Lava takes
+ * input like water without any efficiency: a flat 0.02 blocks/tick^2.
  */
 export const inputMovementConfig = (
   config: MovementConfig,
-  context: MovementContext,
+  context: StageMovementContext,
   flying: boolean,
   efficiency: MovementFactor,
 ): Result.Result<MovementConfig, Brand.BrandError> => {
   if (flying) return Result.succeed(flightMovementConfig(config))
-  return context.inFluid
-    ? waterMovementConfig(config, efficiency, context.isGrounded)
-    : Result.succeed(config)
+  if (context.fluid === null) return Result.succeed(config)
+  return waterMovementConfig(
+    config,
+    context.fluid === 'water' ? efficiency : MovementFactor(0),
+    context.isGrounded,
+  )
 }
 
 export type SettleRequest = Readonly<{
   readonly body: Body
   readonly input: MovementInput
-  readonly context: MovementContext
+  readonly context: StageMovementContext
   readonly config: MovementConfig
   readonly onClimbable: boolean
   readonly efficiency: MovementFactor
@@ -333,16 +365,16 @@ export type SettleRequest = Readonly<{
 }>
 
 /**
- * The velocity a body keeps after it has moved. In water the horizontal drag of Java's
- * `travelInWater` replaces ground and air friction; a climbable block keeps the friction path,
+ * The velocity a body keeps after it has moved. In a fluid the horizontal drag of Java's
+ * `travelInWater` or `travelInLava` replaces ground and air friction; a climbable block keeps the friction path,
  * which also holds the climb speed limits.
  */
 export const settleBody = (request: SettleRequest): Result.Result<Body, Brand.BrandError | RangeError> => {
   const { body, input, context, config, onClimbable, efficiency, deltaTime } = request
-  if (context.inFluid && !onClimbable) {
-    return Result.flatMap(waterMotionCoefficients(efficiency, context.isGrounded), (coefficients) =>
-      applyFluidMotion(body, deltaTime, FULL_WATER, coefficients),
-    )
-  }
-  return applyMovementFriction(body, input, context, config)
+  if (context.fluid === null || onClimbable) return applyMovementFriction(body, input, context, config)
+  const inWater = context.fluid === 'water'
+  return Result.flatMap(
+    inWater ? waterMotionCoefficients(efficiency, context.isGrounded) : lavaMotionCoefficients(),
+    (coefficients) => applyFluidMotion(body, deltaTime, inWater ? FULL_WATER : FULL_LAVA, coefficients),
+  )
 }

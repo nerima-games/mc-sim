@@ -567,9 +567,12 @@ export const simStages = (
         const fallTracking = yield* Effect.orDie(
           Effect.fromResult(advanceFallTracking(fallTrackingBefore, body, integrated, resolvedBody)),
         )
+        // Java scales the fall distance after adding the tick's drop, landing tick included, by the
+        // fluid the move started in.
+        const fallScale = contextBefore.fluid === 'lava' ? 0.5 : 1
 
         // The context at the resolved position serves two readers: fall tracking, which
-        // forgets the fall while the body is in water or on a ladder, and friction, which
+        // forgets the fall while the body is in water or on a ladder, and friction or fluid drag, which
         // slows a body that just stepped onto ice or off a ladder by where it ended up.
         const contextAfter = flying
           ? FLIGHT_CONTEXT
@@ -578,14 +581,23 @@ export const simStages = (
             )
         const onClimbable = yield* Effect.orDie(Effect.fromResult(isOnClimbable(contextAfter)))
         // Vanilla clears the fall distance every tick the body is flying, in water or on a ladder.
-        if (flying || contextAfter.inFluid || onClimbable) {
+        if (flying || contextAfter.fluid === 'water' || onClimbable) {
           // `landingImpact` was already cleared at the start of the tick.
           yield* Ref.set(state.accumulatedFallDistance, 0)
         } else {
           if (fallTracking.landingImpact !== null) {
-            yield* Ref.set(state.landingImpact, Option.some(fallTracking.landingImpact))
+            yield* Ref.set(
+              state.landingImpact,
+              Option.some({
+                ...fallTracking.landingImpact,
+                fallDistance: BlockLength(fallTracking.landingImpact.fallDistance * fallScale),
+              }),
+            )
           }
-          yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
+          yield* Ref.set(
+            state.accumulatedFallDistance,
+            BlockLength(fallTracking.state.accumulatedFallDistance * fallScale),
+          )
         }
         const settled = yield* Effect.orDie(
           Effect.fromResult(
