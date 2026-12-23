@@ -4,8 +4,10 @@ import type { AnvilEnchantment } from './anvil.js'
 import { anvilEnchantmentIdFromValidated } from './anvil-primitives.js'
 import { SUPPORTED_VANILLA_ENCHANTMENT_IDS, type SupportedVanillaEnchantmentId } from './enchantment-data.js'
 import {
+  ENCHANTMENT_TABLE_BOOK,
   enchantmentTableRuleFor,
   type EnchantmentTableCost,
+  type EnchantmentTableItem,
   type EnchantmentTableRuleId,
 } from './enchantment-table-data.js'
 import type { EnchantmentTableError, EnchantmentTableFailure, EnchantmentTableRandom } from './enchantment-table.js'
@@ -110,6 +112,10 @@ const PRIMARY_ITEMS: ReadonlyMap<string, ReadonlyArray<ItemType>> = new Map(
  */
 export const isPrimaryItem = (item: ItemType, id: SupportedVanillaEnchantmentId | AnvilEnchantment['id']): boolean =>
   PRIMARY_ITEMS.get(id)?.includes(item) === true
+
+/** Whether the enchanting table can put this enchantment on `item`: never a treasure one. */
+export const isTableEnchantment = (item: EnchantmentTableItem, id: EnchantmentTableRuleId): boolean =>
+  !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || isPrimaryItem(item, id))
 
 /** For each eligible enchantment, its highest level whose cost range holds `power`. */
 export const candidatesAtPower = (

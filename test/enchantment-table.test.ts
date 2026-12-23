@@ -258,7 +258,7 @@ describe('enchantment table offers', () => {
       bookshelfCount: 0,
       random: zeroRandom(),
     })
-    expect(lowRodOffers.every((offer) => offer?.enchantments.length === 0)).toBe(true)
+    expect(lowRodOffers).toStrictEqual([undefined, undefined, undefined])
 
     const highSwordOffers = generateEnchantmentTableOffers({
       item: 'iron_sword',
