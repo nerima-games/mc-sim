@@ -16,7 +16,6 @@ import {
 import {
   ENCHANTMENT_TABLE_BOOK,
   ENCHANTMENT_TABLE_MAX_BOOKSHELVES,
-  enchantmentTableRuleFor,
   itemEnchantabilityOf,
   type EnchantmentTableCost,
   type EnchantmentTableItem,
@@ -28,7 +27,7 @@ import {
   enchantability as toEnchantability,
   enchantmentPower,
   enchantmentRank,
-  isPrimaryItem,
+  isTableEnchantment,
   type EnchantmentPower,
   modifiedEnchantmentLevel,
   selectEnchantments,
@@ -271,15 +270,14 @@ export const calculateEnchantmentTableLevelCost = ({
 }
 
 const tableCandidates = (item: EnchantmentTableItem, power: EnchantmentPower) =>
-  candidatesAtPower(power, (id) =>
-    !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || isPrimaryItem(item, id)))
+  candidatesAtPower(power, (id) => isTableEnchantment(item, id))
 
 const offerAtSlot = (
   item: EnchantmentTableItem,
   bookshelfCount: number,
   slot: EnchantmentTableSlot,
   random: EnchantmentTableRandom,
-): Result.Result<EnchantmentTableOffer, EnchantmentTableError> => {
+): Result.Result<EnchantmentTableOffer | undefined, EnchantmentTableError> => {
   const levelCost = calculateEnchantmentTableLevelCost({ item, bookshelfCount, random, slot })
   if (Result.isFailure(levelCost)) return Result.fail(levelCost.failure)
   const itemEnchantability = itemEnchantabilityOf(item)
@@ -293,6 +291,7 @@ const offerAtSlot = (
   const modifiedLevelCost = enchantmentPower(Math.min(30, modified.success))
   const enchantments = selectEnchantments(tableCandidates(item, modifiedLevelCost), modifiedLevelCost, random)
   if (Result.isFailure(enchantments)) return Result.fail(enchantments.failure)
+  if (enchantments.success.length === 0) return Result.succeed(undefined)
 
   return Result.succeed({
     levelCost: modifiedLevelCost,

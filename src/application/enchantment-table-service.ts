@@ -6,7 +6,7 @@ import { isItemType, type BlockPosition } from '@nerima-games/mc-kernel'
 import { Brand, Context, Effect, Layer, Result, Schema } from 'effect'
 import type { AnvilEnchantment } from '../domain/anvil.js'
 import * as EnchantmentTable from '../domain/enchantment-table.js'
-import { isPrimaryItem } from '../domain/enchantment-table-selection.js'
+import { isTableEnchantment } from '../domain/enchantment-table-selection.js'
 import {
   enchantmentsConflict,
   isSupportedVanillaEnchantmentId,
@@ -291,7 +291,7 @@ const validateEnchantableSource = (
   if (source.components.enchantments !== undefined || source.components.storedEnchantments !== undefined) {
     return Result.fail(failure('already-enchanted', request.itemSlot))
   }
-  if (source.item !== 'book' && request.offer.enchantments.some(({ id }) => !isPrimaryItem(source.item, id))) {
+  if (request.offer.enchantments.some(({ id }) => !isTableEnchantment(source.item, id))) {
     return Result.fail(failure('invalid-offer', request.itemSlot))
   }
   return Result.succeed(source)

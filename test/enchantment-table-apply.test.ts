@@ -1,7 +1,13 @@
 import { describe, expect, it } from '@effect/vitest'
 import { enchantmentsComponent } from '@nerima-games/mc-kernel/domain/item-enchantments'
-import { Effect, Layer, Result, Schema } from 'effect'
-import { WorldIdSchema, WorldRevisionSchema } from '@nerima-games/mc-kernel'
+import { Effect, Layer, Option, Result, Schema } from 'effect'
+import {
+  BlockAxis,
+  blockIdOf,
+  blockPosition,
+  WorldIdSchema,
+  WorldRevisionSchema,
+} from '@nerima-games/mc-kernel'
 import {
   EnchantmentTableService,
   EnchantmentTableServiceLayer,
@@ -152,6 +158,72 @@ describe('EnchantmentTableService plan-first apply', () => {
       expect(result).toMatchObject({ _tag: 'Failure', failure: { reason: 'invalid-offer' } })
     }).pipe(Effect.provide(makeServiceLayer(storageWith(mustStack('iron_helmet', 1)), makeVitalsAt(30, 0))))
   )
+
+  for (const item of ['iron_sword', 'book'] as const) {
+    it.effect(`rejects a treasure enchantment the table never offers for ${item}`, () =>
+      Effect.gen(function* () {
+        const service = yield* EnchantmentTableService
+        const base = request()
+        const mending = Schema.decodeUnknownSync(EnchantmentTableApplyRequestSchema)({
+          ...base,
+          offer: { levelCost: 30, lapisCost: 1, enchantments: [{ id: 'mending', level: 1 }] },
+        })
+        const result = yield* Effect.result(service.apply(mending))
+
+        expect(result).toMatchObject({ _tag: 'Failure', failure: { reason: 'invalid-offer' } })
+      }).pipe(Effect.provide(makeServiceLayer(storageWith(mustStack(item, 1)), makeVitalsAt(30, 0))))
+    )
+  }
+
+  // Ring positions of the two-block ring hold bookshelves; the gaps between them and the table stay air.
+  const shelvedBlockIdAt = ({ x, z }: { readonly x: number; readonly z: number }) =>
+    Option.getOrThrow(blockIdOf(Math.abs(x) === 2 || Math.abs(z) === 2 ? 'bookshelf' : 'air'))
+
+  for (const item of ['fishing_rod', 'flint_and_steel'] as const) {
+    for (const { name, blockIdAt, random, offered } of [
+      {
+        name: 'the lowest rolls without bookshelves',
+        blockIdAt: () => Option.getOrThrow(blockIdOf('air')),
+        random: { nextInt: () => 0, nextFloat: () => 0 },
+        offered: false,
+      },
+      {
+        name: 'the highest rolls with full bookshelves',
+        blockIdAt: shelvedBlockIdAt,
+        random: { nextInt: (bound: number) => bound - 1, nextFloat: () => 0.5 },
+        offered: true,
+      },
+    ]) {
+      it.effect(`applies every offer it generates for ${item} at ${name}`, () =>
+        Effect.gen(function* () {
+          const service = yield* EnchantmentTableService
+          const coordinator = yield* WorldCommitCoordinator
+          const player = yield* coordinator.snapshot(playerOwnerId, PlayerStorageSnapshotSchema)
+          const vitals = yield* coordinator.snapshot(vitalsOwnerId, Vitals.VitalsSchema)
+          const { offers } = yield* service.generateOffers({
+            item,
+            tablePosition: blockPosition(BlockAxis(0), BlockAxis(64), BlockAxis(0)),
+            blockIdAt,
+            random,
+          })
+
+          expect(offers.map((offer) => offer !== undefined)).toStrictEqual([offered, offered, offered])
+          for (const tableSlot of [0, 1, 2] as const) {
+            const offer = offers[tableSlot]
+            if (offer === undefined) continue
+            const result = yield* Effect.result(service.planApply({
+              world: player.world,
+              expectedRevision: player.revision,
+              expectedDimensions: [],
+              state: { playerStorage: player.state, vitals: vitals.state },
+            }, { ...request(), tableSlot, offer }))
+
+            expect(result, `slot ${tableSlot}`).toMatchObject({ _tag: 'Success' })
+          }
+        }).pipe(Effect.provide(makeServiceLayer(storageWith(mustStack(item, 1)), makeVitalsAt(30, 0))))
+      )
+    }
+  }
 
   it.effect('rejects invalid offers, sources, storage, and insufficient lapis', () =>
     Effect.gen(function* () {
