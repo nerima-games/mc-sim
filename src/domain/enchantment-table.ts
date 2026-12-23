@@ -14,9 +14,6 @@ import {
   type AnvilEnchantment,
 } from './anvil.js'
 import {
-  enchantmentAppliesTo,
-} from './enchantment.js'
-import {
   ENCHANTMENT_TABLE_BOOK,
   ENCHANTMENT_TABLE_MAX_BOOKSHELVES,
   enchantmentTableRuleFor,
@@ -31,6 +28,7 @@ import {
   enchantability as toEnchantability,
   enchantmentPower,
   enchantmentRank,
+  isPrimaryItem,
   type EnchantmentPower,
   modifiedEnchantmentLevel,
   selectEnchantments,
@@ -274,7 +272,7 @@ export const calculateEnchantmentTableLevelCost = ({
 
 const tableCandidates = (item: EnchantmentTableItem, power: EnchantmentPower) =>
   candidatesAtPower(power, (id) =>
-    !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || enchantmentAppliesTo(id, item)))
+    !enchantmentTableRuleFor(id).treasureOnly && (item === ENCHANTMENT_TABLE_BOOK || isPrimaryItem(item, id)))
 
 const offerAtSlot = (
   item: EnchantmentTableItem,

@@ -1,5 +1,5 @@
 import { Brand, Result, Schema } from 'effect'
-import { SUPPORTED_VANILLA_ENCHANTMENT_RULES, type ItemType } from '@nerima-games/mc-kernel'
+import type { ItemType } from '@nerima-games/mc-kernel'
 import { itemComponents } from '@nerima-games/mc-kernel/domain/item-components'
 import { enchantmentsComponent, storedEnchantmentsComponent } from '@nerima-games/mc-kernel/domain/item-enchantments'
 import { CHEST_CONTAINER_CAPACITY, type ContainerSlot } from './container-storage.js'
@@ -9,6 +9,7 @@ import {
   candidatesAtPower,
   enchantability as toEnchantability,
   enchantmentPower,
+  isPrimaryItem,
   modifiedEnchantmentLevel,
   selectEnchantments,
   weightedCandidate,
@@ -53,21 +54,6 @@ const NOT_ON_RANDOM_LOOT: ReadonlySet<SupportedVanillaEnchantmentId> = new Set([
   'wind_burst',
 ])
 
-/** 26.3 item enchantability for the loot gear the enchanting table of this package does not take. */
-const LOOT_ONLY_ENCHANTABILITY: Partial<Record<ItemType, number>> = {
-  diamond_boots: 10,
-  diamond_chestplate: 10,
-  diamond_helmet: 10,
-  diamond_leggings: 10,
-  diamond_shovel: 10,
-  iron_shovel: 14,
-}
-
-/** `enchant_with_levels` uses an item's primary items, `enchant_randomly` every item it supports. */
-const PRIMARY_ITEMS: ReadonlyMap<string, ReadonlyArray<ItemType>> = new Map(
-  SUPPORTED_VANILLA_ENCHANTMENT_RULES.map((rule) => [rule.id, rule.primaryItems] as const),
-)
-
 const between = (min: number, max: number, random: () => number): number =>
   min + Math.floor(random() * (max - min + 1))
 
@@ -99,9 +85,7 @@ const enchantmentsFor = (
     return picked(accepted, random).map((id) => withRandomLevel(id, random))
   }
   const tableRandom = enchantmentRandomOf(random)
-  const itemEnchantability = isBook
-    ? itemEnchantabilityOf('book')
-    : LOOT_ONLY_ENCHANTABILITY[item] ?? itemEnchantabilityOf(item)
+  const itemEnchantability = itemEnchantabilityOf(isBook ? 'book' : item)
   const power = Result.getOrThrow(
     modifiedEnchantmentLevel(
       enchantmentPower(between(enchant.min, enchant.max, random)),
@@ -111,7 +95,7 @@ const enchantmentsFor = (
   )
   const candidates = candidatesAtPower(
     power,
-    (id) => !NOT_ON_RANDOM_LOOT.has(id) && (isBook || (PRIMARY_ITEMS.get(id)?.includes(item) === true)),
+    (id) => !NOT_ON_RANDOM_LOOT.has(id) && (isBook || isPrimaryItem(item, id)),
   )
   return Result.getOrThrow(selectEnchantments(candidates, power, tableRandom))
 }

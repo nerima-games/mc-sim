@@ -131,6 +131,28 @@ describe('EnchantmentTableService plan-first apply', () => {
     }).pipe(Effect.provide(makeServiceLayer(storageWith(mustStack('iron_sword', 1)), makeVitalsAt(30, 0.5))))
   )
 
+  it.effect('rejects an enchantment the table never offers for the item', () =>
+    Effect.gen(function* () {
+      const service = yield* EnchantmentTableService
+      const coordinator = yield* WorldCommitCoordinator
+      const player = yield* coordinator.snapshot(playerOwnerId, PlayerStorageSnapshotSchema)
+      const vitals = yield* coordinator.snapshot(vitalsOwnerId, Vitals.VitalsSchema)
+      const base = request()
+      const thorns = Schema.decodeUnknownSync(EnchantmentTableApplyRequestSchema)({
+        ...base,
+        offer: { levelCost: 30, lapisCost: 1, enchantments: [{ id: 'thorns', level: 1 }] },
+      })
+      const result = yield* Effect.result(service.planApply({
+        world: player.world,
+        expectedRevision: player.revision,
+        expectedDimensions: [],
+        state: { playerStorage: player.state, vitals: vitals.state },
+      }, thorns))
+
+      expect(result).toMatchObject({ _tag: 'Failure', failure: { reason: 'invalid-offer' } })
+    }).pipe(Effect.provide(makeServiceLayer(storageWith(mustStack('iron_helmet', 1)), makeVitalsAt(30, 0))))
+  )
+
   it.effect('rejects invalid offers, sources, storage, and insufficient lapis', () =>
     Effect.gen(function* () {
       const service = yield* EnchantmentTableService
