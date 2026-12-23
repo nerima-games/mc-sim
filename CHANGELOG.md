@@ -1,5 +1,11 @@
 # @nerima-games/mc-sim
 
+## 0.18.2
+
+### Patch Changes
+
+- Reading stored player storage copies it several times faster.
+
 ## 0.18.1
 
 ### Patch Changes
