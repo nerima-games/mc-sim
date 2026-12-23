@@ -560,17 +560,16 @@ export const simStages = (
         const accumulatedFallDistance = yield* Effect.orDie(
           Effect.fromResult(BlockLength.result(priorAccumulatedFallDistance)),
         )
-        // Java halves the fall distance before each move that starts in lava.
         const fallTrackingBefore: FallTrackingState = {
-          accumulatedFallDistance:
-            contextBefore.fluid === 'lava'
-              ? yield* Effect.orDie(Effect.fromResult(BlockLength.result(accumulatedFallDistance * 0.5)))
-              : accumulatedFallDistance,
+          accumulatedFallDistance,
           isGrounded: wasGrounded,
         }
         const fallTracking = yield* Effect.orDie(
           Effect.fromResult(advanceFallTracking(fallTrackingBefore, body, integrated, resolvedBody)),
         )
+        // Java scales the fall distance after adding the tick's drop, landing tick included, by the
+        // fluid the move started in.
+        const fallScale = contextBefore.fluid === 'lava' ? 0.5 : 1
 
         // The context at the resolved position serves two readers: fall tracking, which
         // forgets the fall while the body is in water or on a ladder, and friction or fluid drag, which
@@ -587,9 +586,18 @@ export const simStages = (
           yield* Ref.set(state.accumulatedFallDistance, 0)
         } else {
           if (fallTracking.landingImpact !== null) {
-            yield* Ref.set(state.landingImpact, Option.some(fallTracking.landingImpact))
+            yield* Ref.set(
+              state.landingImpact,
+              Option.some({
+                ...fallTracking.landingImpact,
+                fallDistance: BlockLength(fallTracking.landingImpact.fallDistance * fallScale),
+              }),
+            )
           }
-          yield* Ref.set(state.accumulatedFallDistance, fallTracking.state.accumulatedFallDistance)
+          yield* Ref.set(
+            state.accumulatedFallDistance,
+            BlockLength(fallTracking.state.accumulatedFallDistance * fallScale),
+          )
         }
         const settled = yield* Effect.orDie(
           Effect.fromResult(

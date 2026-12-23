@@ -446,6 +446,22 @@ describe('walking in lava', () => {
     ),
   )
 
+  it.effect('keeps the ladder speed limits for a body that is in lava and on a ladder', () =>
+    run(
+      Effect.gen(function* () {
+        // Standing on the floor the body overlaps cells y = 0 and y = 1. Strafing does not climb.
+        const feetIn = (id: number) =>
+          makeConfig(
+            (_bx, by) => by === -1,
+            (_bx, by) => (by === 0 ? id : by === 1 ? LADDER : by === -1 ? PLAIN_BLOCK : 0),
+          )
+        const sideways = repeat({ forward: 0, strafe: 1 }, 40)
+
+        expect(lastStep(yield* walk(feetIn(LAVA), sideways))).toBeCloseTo(lastStep(yield* walk(feetIn(0), sideways)), 8)
+      }),
+    ),
+  )
+
   it.effect('swims up while jump is held off the bottom', () =>
     run(
       Effect.gen(function* () {
@@ -559,19 +575,25 @@ describe('fall distance', () => {
     ),
   )
 
-  it.effect('halves the fall distance before each move that starts in lava', () =>
+  it.effect('halves the fall distance, with the drop of the tick, after each move that starts in lava', () =>
     run(
       Effect.gen(function* () {
-        const samples = yield* fall(column(LAVA, 0, 20), 40, { start: [0.5, 25, 0.5] })
+        const samples = yield* fall(column(LAVA, 0, 20), 60, { start: [0.5, 40, 0.5] })
         const inLava = samples.flatMap((sample, index) => {
           const previous = samples[index - 1]
-          return previous !== undefined && previous.y < 20 && sample.y > 0 ? [{ previous, sample }] : []
+          return previous !== undefined && previous.y < 20 && previous.y > 0 ? [{ previous, sample }] : []
         })
+        const landing = inLava.find(({ sample }) => sample.impact !== undefined)
 
         expect(inLava.length).toBeGreaterThan(3)
-        for (const { previous, sample } of inLava) {
-          expect(sample.distance).toBeCloseTo(previous.distance * 0.5 + (previous.y - sample.y), 8)
+        for (const { previous, sample } of inLava.filter((step) => step.sample.y > 0)) {
+          expect(sample.distance).toBeCloseTo((previous.distance + previous.y - sample.y) * 0.5, 8)
         }
+        expect(landing).toBeDefined()
+        expect(landing?.sample.impact?.fallDistance).toBeCloseTo(
+          ((landing?.previous.distance ?? Number.NaN) + (landing?.previous.y ?? Number.NaN)) * 0.5,
+          8,
+        )
       }),
     ),
   )
