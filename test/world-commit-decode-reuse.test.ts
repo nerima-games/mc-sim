@@ -178,4 +178,20 @@ describe('decode reuse for stored player storage', () => {
       expect(yield* decodeOwnerState(schema, ownState(schema, { value: 2 }))).toEqual({ value: 2 })
       expect(decodes).toBe(2)
     }))
+
+  it('shares only what is frozen all the way down', () => {
+    const schema = reuseDecodes(Schema.Unknown)
+    const frozen = Object.freeze([1])
+    const mutable = { value: 1 }
+    const state = Object.freeze({ frozen, mutable, parent: Object.freeze({ mutable }) })
+
+    const owned = ownState(schema, state) as typeof state
+
+    expect(owned).toEqual(state)
+    expect(owned).not.toBe(state)
+    expect(owned.frozen).toBe(frozen)
+    expect(owned.mutable).not.toBe(mutable)
+    expect(owned.parent).not.toBe(state.parent)
+    expect(owned.parent.mutable).not.toBe(mutable)
+  })
 })

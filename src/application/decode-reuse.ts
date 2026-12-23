@@ -6,6 +6,11 @@ const reusableDecodes = new WeakMap<AnyCodec, WeakMap<object, unknown>>()
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null
 
+/** Objects found frozen all the way down, which therefore never need another walk. */
+const deeplyFrozen = new WeakSet<object>()
+
+const shallowCopy = (value: object): object => (Array.isArray(value) ? value.slice() : { ...value })
+
 /**
  * Returns plain data that shares no mutable object with its input. A subtree
  * that is already frozen all the way down is returned as is.
@@ -13,17 +18,18 @@ const isObject = (value: unknown): value is object => typeof value === 'object' 
 function isolate(value: object): object
 function isolate(value: unknown): unknown
 function isolate(value: unknown): unknown {
-  if (!isObject(value)) return value
-  let shareable = Object.isFrozen(value)
-  const isolateChild = (child: unknown): unknown => {
+  if (!isObject(value) || deeplyFrozen.has(value)) return value
+  let copy = Object.isFrozen(value) ? undefined : shallowCopy(value)
+  for (const key of Object.keys(value)) {
+    const child: unknown = Reflect.get(value, key)
     const isolated = isolate(child)
-    if (isolated !== child) shareable = false
-    return isolated
+    if (isolated === child) continue
+    copy ??= shallowCopy(value)
+    Reflect.set(copy, key, isolated)
   }
-  const copy = Array.isArray(value)
-    ? value.map(isolateChild)
-    : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, isolateChild(child)]))
-  return shareable ? value : copy
+  if (copy !== undefined) return copy
+  deeplyFrozen.add(value)
+  return value
 }
 
 const ownedStates = new WeakSet<object>()
