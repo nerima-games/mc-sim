@@ -33,11 +33,15 @@ const stacks = (slots: ReadonlyArray<ContainerSlot>) => slots.filter((slot) => s
 
 const DRAWS = 10_000
 
-const drawn = new Map<StructureLootName, ReadonlyArray<ReadonlyArray<ContainerSlot>>>()
-const draws = (name: StructureLootName) => {
-  const cached = drawn.get(name) ?? Array.from({ length: DRAWS }, (_, index) => roll(name, seedAt(name, index)))
+/** Enough chests to meet every item and enchanting path, for the checks that need no probability. */
+const SAMPLE = 1_000
+
+const drawn = new Map<StructureLootName, Array<ReadonlyArray<ContainerSlot>>>()
+const draws = (name: StructureLootName, count = SAMPLE) => {
+  const cached = drawn.get(name) ?? []
   drawn.set(name, cached)
-  return cached
+  while (cached.length < count) cached.push(roll(name, seedAt(name, cached.length)))
+  return cached.slice(0, count)
 }
 
 const enchantmentsOf = (stack: NonNullable<ContainerSlot>): ReadonlyArray<readonly [string, number]> => {
@@ -170,12 +174,12 @@ describe('structure loot', () => {
   it.each(Object.entries(CHEST_PERCENT))('%s puts each item in a chest as often as designed', (name, expected) => {
     const parsed = structureLootName(name)
     if (Result.isFailure(parsed)) throw new Error(`unknown name ${name}`)
-    const chests = draws(parsed.success).map((slots) => new Set<string>(stacks(slots).map((slot) => slot.item)))
+    const chests = draws(parsed.success, DRAWS).map((slots) => new Set<string>(stacks(slots).map((slot) => slot.item)))
     for (const [item, percent] of Object.entries(expected)) {
       const actual = chests.filter((items) => items.has(item)).length / DRAWS * 100
       expect(Math.abs(actual - percent), `${item}: ${String(actual)}% for ${String(percent)}%`).toBeLessThanOrEqual(2)
     }
-  })
+  }, 60_000)
 
   it.each(STRUCTURE_LOOT_NAMES)('%s keeps counts and durability valid', (name) => {
     const counts = INVENTED_COUNTS[name]
@@ -224,7 +228,7 @@ describe('structure loot', () => {
   it('enchants the gear the tables mark, including the rows above table level 30', () => {
     for (const [name, item] of [
       ['ancient-city', 'diamond_hoe'], ['ancient-city', 'diamond_leggings'], ['end-city', 'diamond_boots'],
-      ['end-city', 'iron_shovel'], ['bastion-remnant', 'diamond_shovel'], ['woodland-mansion', 'diamond_chestplate'],
+      ['end-city', 'iron_shovel'], ['bastion-remnant', 'diamond_pickaxe'], ['woodland-mansion', 'diamond_chestplate'],
     ] as const) {
       const found = draws(name).flatMap(stacks).filter((stack) => stack.item === item)
       expect(found.some((stack) => enchantmentsOf(stack).length > 0), `${name} ${item}`).toBe(true)

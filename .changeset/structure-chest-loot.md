@@ -2,7 +2,9 @@
 "@nerima-games/mc-sim": minor
 ---
 
-Add `rollStructureLootSlots`, which rolls the contents of the chests in 22 named structures from the chest name and a `<structureId>:<x>:<y>:<z>` seed. Requires `@nerima-games/mc-kernel` 0.21.0.
+Add `rollStructureLootSlots`, which rolls the contents of the chests in 22 named structures from the chest name and a `<structureId>:<x>:<y>:<z>` seed. Requires `@nerima-games/mc-kernel` 0.21.0 and `@nerima-games/mc-worldgen` 0.12.0.
+
+The new kernel also changes two things this package re-exports: the `awkward_potion` plus `glowstone_dust` healing recipe is gone, and helmet, armor and tool enchantments now apply to every material the game allows.
 
 The tables follow the Java Edition 26.3 loot tables. Where 26.3 has nothing to follow, the values were chosen for this package:
 

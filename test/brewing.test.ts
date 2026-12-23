@@ -47,7 +47,7 @@ describe('brewing domain', () => {
       input: 'water_bottle',
       output: 'awkward_potion',
     })
-    expect(VANILLA_BREWING_RECIPES).toHaveLength(9)
+    expect(VANILLA_BREWING_RECIPES).toHaveLength(8)
     expect(VANILLA_BREWING_RECIPES[0]?._tag).toBe('Brewing')
     expect(VANILLA_BREWING_RECIPES.find(({ id }) => id === 'minecraft:strong_swiftness')).toMatchObject({
       ingredient: 'glowstone_dust',

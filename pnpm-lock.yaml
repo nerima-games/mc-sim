@@ -185,8 +185,8 @@ importers:
         specifier: 0.8.0
         version: 0.8.0
       '@nerima-games/mc-worldgen':
-        specifier: 0.10.0
-        version: 0.10.0
+        specifier: 0.12.0
+        version: 0.12.0
       effect:
         specifier: 4.0.5
         version: 4.0.5
@@ -545,6 +545,10 @@ packages:
     resolution: {integrity: sha512-bESVzRxez+Z1bDdHxKQakLXjRS+lOriExskbVXJUvRz72GT6X+Pz69oo3RGgswX+I08nkFqI2tVqwB5Qvptx8g==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-kernel/0.17.0/65885798e5a5d4ca0cea4b53b09a702fa0e5eb19}
     engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
 
+  '@nerima-games/mc-kernel@0.20.0':
+    resolution: {integrity: sha512-RcFNG9cY8Yj6oCSunOdXuGbkMR1bJDWiw4S5YnbnMYM3IKxTCkP1SW8JaGLwYG0N6h4PxIZtW+Kl+TyU+rcplg==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-kernel/0.20.0/4cc6197160e906aa075539f25ba5e34935b4fbf2}
+    engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
+
   '@nerima-games/mc-kernel@0.21.0':
     resolution: {integrity: sha512-Mvrw3TnX5vDy3n4An11TTT7+INt2GlwDqv4t0rDf1GwWfdGUW4XeuTtGCWUxptG7SbF0m2M0pioGP2NvGoG35w==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-kernel/0.21.0/cc550ceb0dfc8a2beb1c88d37f8a2c8e2b6abe3f}
     engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
@@ -561,8 +565,8 @@ packages:
     resolution: {integrity: sha512-z15WOznf2T/kJnOiws7ANThVoJEv8Ps9L1M9dDahlk+PBRgAgY5JC7jKMwyApKPX9KOWuP8Jgflu5P7L+8owzg==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-save/0.8.0/e281e006eac7c117a4e06a33136629da958f2625}
     engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
 
-  '@nerima-games/mc-worldgen@0.10.0':
-    resolution: {integrity: sha512-N4LkBZSIAsm2op4LCjf8V0M3ymNegQZhrnff1cXPCiwEiC+Q1VAW8jBX+DbVVxDMjU0rscNlj+dMR9czxsDa/g==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-worldgen/0.10.0/26fd9aef534b77bb2cf1eb0cc965cec8a36ef2fc}
+  '@nerima-games/mc-worldgen@0.12.0':
+    resolution: {integrity: sha512-HRu5ze1ywKs2Ror48UyPOj17W1wjG/3jC8OeI9b+4ltCCt2otFSY8SmCwblPezi2ImmOPnXJunEMJfrXStldxQ==, tarball: https://npm.pkg.github.com/download/@nerima-games/mc-worldgen/0.12.0/4f2cad495db84563494966011b0db19369fdb470}
     engines: {node: '>=24.0.0', pnpm: '>=11.24.0'}
 
   '@oxc-parser/binding-android-arm-eabi@0.154.0':
@@ -1771,6 +1775,10 @@ snapshots:
     dependencies:
       effect: 4.0.5
 
+  '@nerima-games/mc-kernel@0.20.0':
+    dependencies:
+      effect: 4.0.5
+
   '@nerima-games/mc-kernel@0.21.0':
     dependencies:
       effect: 4.0.5
@@ -1790,9 +1798,9 @@ snapshots:
       '@nerima-games/mc-kernel': 0.17.0
       effect: 4.0.5
 
-  '@nerima-games/mc-worldgen@0.10.0':
+  '@nerima-games/mc-worldgen@0.12.0':
     dependencies:
-      '@nerima-games/mc-kernel': 0.17.0
+      '@nerima-games/mc-kernel': 0.20.0
       '@nerima-games/mc-noise': 0.7.0
       '@nerima-games/mc-save': 0.8.0
       effect: 4.0.5
