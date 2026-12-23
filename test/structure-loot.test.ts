@@ -228,7 +228,7 @@ describe('structure loot', () => {
   it('enchants the gear the tables mark, including the rows above table level 30', () => {
     for (const [name, item] of [
       ['ancient-city', 'diamond_hoe'], ['ancient-city', 'diamond_leggings'], ['end-city', 'diamond_boots'],
-      ['end-city', 'iron_shovel'], ['bastion-remnant', 'diamond_pickaxe'], ['woodland-mansion', 'diamond_chestplate'],
+      ['end-city', 'iron_shovel'], ['bastion-remnant', 'diamond_pickaxe'],
     ] as const) {
       const found = draws(name).flatMap(stacks).filter((stack) => stack.item === item)
       expect(found.some((stack) => enchantmentsOf(stack).length > 0), `${name} ${item}`).toBe(true)

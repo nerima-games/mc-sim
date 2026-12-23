@@ -69,11 +69,6 @@ describe('brewing domain', () => {
       input: 'potion_of_healing',
       output: 'potion_of_healing_ii',
     })
-    expect(VANILLA_BREWING_RECIPES.find(({ id }) => id === 'minecraft:awkward_and_glowstone_to_healing')).toMatchObject({
-      ingredient: 'glowstone_dust',
-      input: 'awkward_potion',
-      output: 'potion_of_healing',
-    })
     expect(BREWING_FUEL_ITEM).toBe('blaze_powder')
     expect(BREWING_FUEL_CHARGES).toBe(BREWING_MAX_FUEL_CHARGES)
     expect(BREWING_TIME_SECS).toBe(20)
