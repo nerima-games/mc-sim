@@ -12,13 +12,13 @@ import { enchantmentsConflict } from './enchantment.js'
 
 /** An enchanting level or cost that selection compares against cost ranges. */
 export type EnchantmentPower = number & Brand.Brand<'EnchantmentPower'>
-export const enchantmentPower = Brand.nominal<EnchantmentPower>()
+export const enchantmentPower: Brand.Constructor<EnchantmentPower> = Brand.nominal<EnchantmentPower>()
 
 export type EnchantmentRank = number & Brand.Brand<'EnchantmentRank'>
-export const enchantmentRank = Brand.nominal<EnchantmentRank>()
+export const enchantmentRank: Brand.Constructor<EnchantmentRank> = Brand.nominal<EnchantmentRank>()
 
 export type Enchantability = number & Brand.Brand<'Enchantability'>
-export const enchantability = Brand.nominal<Enchantability>()
+export const enchantability: Brand.Constructor<Enchantability> = Brand.nominal<Enchantability>()
 
 export type WeightedCandidate = Readonly<{ readonly weight: number }>
 
