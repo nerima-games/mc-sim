@@ -57,6 +57,7 @@ const JUMP_SPEED = 7
 const PLAIN_BLOCK = 1
 const LADDER = 18
 const WATER = 6
+const LAVA = 11
 const COBWEB = 19
 const SOUL_SAND = 47
 const ICE = 48
@@ -392,6 +393,71 @@ describe('walking in water', () => {
   )
 })
 
+describe('walking in lava', () => {
+  const filled = (id: number) => (_bx: number, by: number) => (by >= 0 && by < 30 ? id : by === -1 ? PLAIN_BLOCK : 0)
+  const lava = makeConfig((_bx, by) => by === -1, filled(LAVA))
+  const water = makeConfig((_bx, by) => by === -1, filled(WATER))
+  // Java's `travelInLava`: 0.02 blocks/tick^2 and a drag of 0.5, so 0.02 / 0.5 blocks per tick.
+  const LAVA_STEP = 0.04
+
+  it.effect('is slower than walking on land and than walking in water', () =>
+    run(
+      Effect.gen(function* () {
+        const inLava = lastStep(yield* walk(lava, repeat(forward, 80)))
+        const inWater = lastStep(yield* walk(water, repeat(forward, 80)))
+        const onLand = lastStep(yield* walk(floorOf(PLAIN_BLOCK), repeat(forward, 80)))
+
+        expect(inLava).toBeCloseTo(LAVA_STEP, 3)
+        expect(inLava).toBeLessThan(inWater)
+        expect(inWater).toBeLessThan(onLand)
+      }),
+    ),
+  )
+
+  it.effect('moves at the same speed off the bottom', () =>
+    run(
+      Effect.gen(function* () {
+        expect(lastStep(yield* walk(lava, repeat(forward, 30), { start: [0.5, 28, 0.5] }))).toBeCloseTo(LAVA_STEP, 3)
+      }),
+    ),
+  )
+
+  it.effect('is not sped up by depth_strider', () =>
+    run(
+      Effect.gen(function* () {
+        const strider = yield* walk(lava, repeat(forward, 80), { boots: bootsWith(3) })
+
+        expect(lastStep(strider)).toBeCloseTo(LAVA_STEP, 3)
+      }),
+    ),
+  )
+
+  it.effect('moves as in water for a body that overlaps both', () =>
+    run(
+      Effect.gen(function* () {
+        // Standing on the floor the 1.8 tall body reaches cell y = 1.
+        const mixed = makeConfig(
+          (_bx, by) => by === -1,
+          (_bx, by) => (by === 0 ? LAVA : by === 1 ? WATER : by === -1 ? PLAIN_BLOCK : 0),
+        )
+
+        expect(lastStep(yield* walk(mixed, repeat(forward, 80)))).toBeCloseTo(0.1, 3)
+      }),
+    ),
+  )
+
+  it.effect('swims up while jump is held off the bottom', () =>
+    run(
+      Effect.gen(function* () {
+        const rising = yield* walk(lava, repeat(idle, 10), { jump: true, start: [0.5, 10, 0.5] })
+        const inWater = yield* walk(water, repeat(idle, 10), { jump: true, start: [0.5, 10, 0.5] })
+
+        expect(rising.at(-1)?.y).toBeCloseTo(inWater.at(-1)?.y ?? Number.NaN, 8)
+      }),
+    ),
+  )
+})
+
 describe('cobwebs', () => {
   const inWeb = (by: number): boolean => by >= 0 && by < 10
 
@@ -489,6 +555,23 @@ describe('fall distance', () => {
         expect(samples.slice(entered).every(({ distance }) => distance === 0)).toBe(true)
         expect(samples.every(({ impact }) => impact === undefined)).toBe(true)
         expect(samples.at(-1)?.y).toBeCloseTo(0)
+      }),
+    ),
+  )
+
+  it.effect('halves the fall distance before each move that starts in lava', () =>
+    run(
+      Effect.gen(function* () {
+        const samples = yield* fall(column(LAVA, 0, 20), 40, { start: [0.5, 25, 0.5] })
+        const inLava = samples.flatMap((sample, index) => {
+          const previous = samples[index - 1]
+          return previous !== undefined && previous.y < 20 && sample.y > 0 ? [{ previous, sample }] : []
+        })
+
+        expect(inLava.length).toBeGreaterThan(3)
+        for (const { previous, sample } of inLava) {
+          expect(sample.distance).toBeCloseTo(previous.distance * 0.5 + (previous.y - sample.y), 8)
+        }
       }),
     ),
   )
