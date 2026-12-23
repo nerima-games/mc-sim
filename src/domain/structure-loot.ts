@@ -71,8 +71,11 @@ const PRIMARY_ITEMS: ReadonlyMap<string, ReadonlyArray<ItemType>> = new Map(
 const between = (min: number, max: number, random: () => number): number =>
   min + Math.floor(random() * (max - min + 1))
 
-const pick = <A>(values: ReadonlyArray<A>, random: () => number): A =>
-  values[Math.floor(random() * values.length)]!
+/** One uniformly chosen value, or none from an empty list. */
+const picked = <A>(values: ReadonlyArray<A>, random: () => number): ReadonlyArray<A> => {
+  const index = Math.floor(random() * values.length)
+  return values.slice(index, index + 1)
+}
 
 const enchantmentRandomOf = (random: () => number): EnchantmentTableRandom => ({
   nextInt: (bound) => Math.floor(random() * bound),
@@ -93,7 +96,7 @@ const enchantmentsFor = (
     const accepted = SUPPORTED_VANILLA_ENCHANTMENT_IDS.filter(
       (id) => !NOT_ON_RANDOM_LOOT.has(id) && (isBook || enchantmentAppliesTo(id, item)),
     )
-    return [withRandomLevel(pick(accepted, random), random)]
+    return picked(accepted, random).map((id) => withRandomLevel(id, random))
   }
   const tableRandom = enchantmentRandomOf(random)
   const itemEnchantability = isBook
@@ -150,12 +153,11 @@ export const rollStructureLootSlots = (
   const random = makeLootRandom(seed)
   const slots: Array<ContainerSlot> = Array.from({ length: CHEST_CONTAINER_CAPACITY }, () => null)
   const free = slots.map((_, index) => index)
-  for (const pool of pick(STRUCTURE_LOOT_TABLES[name], random)) {
+  for (const pool of picked(STRUCTURE_LOOT_TABLES[name], random).flat()) {
     for (let roll = between(pool.minRolls, pool.maxRolls, random); roll > 0; roll -= 1) {
       const entry = Result.getOrThrow(weightedCandidate(pool.entries, enchantmentRandomOf(random)))
       if (entry._tag === 'Empty') continue
-      const [slot] = free.splice(Math.floor(random() * free.length), 1)
-      slots[slot!] = slotFor(entry, random)
+      for (const slot of free.splice(Math.floor(random() * free.length), 1)) slots[slot] = slotFor(entry, random)
     }
   }
   return slots
