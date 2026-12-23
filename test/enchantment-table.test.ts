@@ -340,3 +340,45 @@ describe('enchantment table offers', () => {
     })
   })
 })
+
+describe('enchantment table primary items', () => {
+  const sequence = (): EnchantmentTableRandom => {
+    let state = 1
+    const next = () => {
+      state = (state * 48271) % 2147483647
+      return state / 2147483647
+    }
+    return { nextInt: (bound) => Math.floor(next() * bound), nextFloat: next }
+  }
+
+  const offeredOn = (item: GenerateEnchantmentOffersInput['item']): ReadonlySet<string> => {
+    const random = sequence()
+    const ids = new Set<string>()
+    for (let draw = 0; draw < 500; draw += 1) {
+      for (const offer of generateEnchantmentTableOffers({ item, bookshelfCount: 15, random })) {
+        for (const { id } of offer?.enchantments ?? []) ids.add(id)
+      }
+    }
+    return ids
+  }
+
+  it('offers thorns on chestplates only, although every armor piece accepts it from an anvil', () => {
+    expect(offeredOn('iron_chestplate').has('thorns')).toBe(true)
+    for (const item of ['iron_helmet', 'iron_leggings', 'iron_boots'] as const) {
+      expect(offeredOn(item).has('thorns'), item).toBe(false)
+      expect(offeredOn(item).has('protection'), item).toBe(true)
+    }
+  })
+
+  it.each([
+    ['diamond_helmet', 10, 'respiration'],
+    ['diamond_chestplate', 10, 'thorns'],
+    ['diamond_leggings', 10, 'protection'],
+    ['diamond_boots', 10, 'feather_falling'],
+    ['diamond_shovel', 10, 'efficiency'],
+    ['iron_shovel', 14, 'efficiency'],
+  ] as const)('enchants %s at enchantability %i', (item, enchantability, expected) => {
+    expect(itemEnchantabilityOf(item)).toBe(enchantability)
+    expect(offeredOn(item).has(expected)).toBe(true)
+  })
+})

@@ -1,3 +1,4 @@
+import { SUPPORTED_VANILLA_ENCHANTMENT_RULES, type ItemType } from '@nerima-games/mc-kernel'
 import { Brand, Result } from 'effect'
 import type { AnvilEnchantment } from './anvil.js'
 import { anvilEnchantmentIdFromValidated } from './anvil-primitives.js'
@@ -98,6 +99,17 @@ export const modifiedEnchantmentLevel = (
   const variation = (firstFloat.success + secondFloat.success - 1) * 0.15
   return Result.succeed(enchantmentPower(Math.max(1, Math.round(levelCost + levelCost * variation + bonus))))
 }
+
+const PRIMARY_ITEMS: ReadonlyMap<string, ReadonlyArray<ItemType>> = new Map(
+  SUPPORTED_VANILLA_ENCHANTMENT_RULES.map((rule) => [rule.id, rule.primaryItems] as const),
+)
+
+/**
+ * Whether the enchanting table and `enchant_with_levels` give `item` this enchantment. An anvil accepts more:
+ * every item the enchantment supports.
+ */
+export const isPrimaryItem = (item: ItemType, id: SupportedVanillaEnchantmentId | AnvilEnchantment['id']): boolean =>
+  PRIMARY_ITEMS.get(id)?.includes(item) === true
 
 /** For each eligible enchantment, its highest level whose cost range holds `power`. */
 export const candidatesAtPower = (
