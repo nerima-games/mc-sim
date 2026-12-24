@@ -1,5 +1,31 @@
 # @nerima-games/mc-sim
 
+## 0.19.0
+
+### Minor Changes
+
+- The enchanting table now offers, and accepts in an apply request, only the enchantments whose primary items include the item. Iron helmets, leggings and boots no longer get `thorns`; an anvil still puts it on them.
+
+  Diamond armor, diamond shovels and iron shovels can now be enchanted at the table.
+
+- Add `rollStructureLootSlots`, which rolls the contents of the chests in 22 named structures from the chest name and a `<structureId>:<x>:<y>:<z>` seed. Requires `@nerima-games/mc-kernel` 0.21.0 and `@nerima-games/mc-worldgen` 0.12.0.
+
+  The new kernel also changes two things this package re-exports: the `awkward_potion` plus `glowstone_dust` healing recipe is gone, and helmet, armor and tool enchantments now apply to every material the game allows.
+
+  The tables follow the Java Edition 26.3 loot tables. Where 26.3 has nothing to follow, the values were chosen for this package:
+
+  - `ocean-monument`: the items, weights, counts and roll counts have no external source.
+  - `swamp-hut`: items and weights are the witch's drops, but the roll count of 3 to 5 has no external source.
+  - `trail-ruins`: weights are those of the trail ruins archaeology table, but the roll count of 3 to 6 has no external source.
+
+### Patch Changes
+
+- The enchanting table now leaves an offer slot `undefined` when the roll selects no enchantment. Before, it returned an offer with an empty `enchantments` array, which applying rejected. This happened to fishing rods and flint and steel on low rolls.
+
+  `apply` and `planApply` now fail with `invalid-offer` for treasure enchantments (`mending`, `frost_walker`, `soul_speed`, `swift_sneak`, `binding_curse`, `vanishing_curse`) on books as well as other items, because the table never offers them. Some of these requests succeeded before.
+
+- The player movement stage now treats lava as a fluid, after Java Edition's `travelInLava`: horizontal speed is multiplied by 0.5 each tick with a flat 0.02 acceleration, jump swims up, and the fall distance is halved each tick spent in lava. Before, a body walked through lava as if it were air.
+
 ## 0.18.2
 
 ### Patch Changes
