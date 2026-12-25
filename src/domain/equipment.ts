@@ -66,6 +66,7 @@ export type EquippableItemType =
   | 'stone_sword'
   | 'iron_sword'
   | 'diamond_sword'
+  | 'shield'
 
 const RUNTIME_EQUIPPABLE_ITEMS: ReadonlyArray<EquippableItemType> = [
   'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots',
@@ -76,6 +77,7 @@ const RUNTIME_EQUIPPABLE_ITEMS: ReadonlyArray<EquippableItemType> = [
   'flint_and_steel', 'shears', 'wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe',
   'wooden_hoe', 'stone_hoe', 'iron_hoe', 'diamond_hoe',
   'wooden_sword', 'stone_sword', 'iron_sword', 'diamond_sword',
+  'shield',
 ] satisfies ReadonlyArray<KernelEquippableItemType>
 
 export type DamageableItemType = KernelDamageableItemType

@@ -194,6 +194,7 @@ describe('anvil runtime', () => {
     expect(repairsByTarget.get('diamond_sword')?.material).toBe('diamond')
     expect(repairsByTarget.get('netherite_sword')?.material).toBe('netherite_ingot')
     expect(repairsByTarget.get('bow')?.material).toBe('string')
+    expect(repairsByTarget.get('shield')).toStrictEqual({ target: 'shield', material: 'oak_planks', durabilityPerUnit: 84 })
     expect(repairsByTarget.has('elytra')).toBe(false)
   })
 
