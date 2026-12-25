@@ -57,6 +57,40 @@ describe('player storage', () => {
     expect(outcome.storage).toBe(storage)
   })
 
+  it.each([
+    ['leather', [55, 80, 75, 65]],
+    ['gold', [77, 112, 105, 91]],
+    ['iron', [165, 240, 225, 195]],
+    ['diamond', [363, 528, 495, 429]],
+    ['netherite', [407, 592, 555, 481]],
+  ] as const)('wears a %s set from the inventory and keeps it through a saved snapshot', (tier, maxDurability) => {
+    const set = [
+      ['head', `${tier}_helmet`],
+      ['chest', `${tier}_chestplate`],
+      ['legs', `${tier}_leggings`],
+      ['feet', `${tier}_boots`],
+    ] as const
+    let storage = storageFromInventory({
+      slots: [...set.map(([, item]) => itemStack(item, 1)), ...Array.from({ length: 32 }, () => undefined)],
+    })
+    for (const [index, [slot, item]] of set.entries()) {
+      const wrongSlot = slot === 'head' ? 'chest' : 'head'
+      expect(equipFromInventory(storage, index, wrongSlot).result).toStrictEqual({
+        _tag: 'Incompatible', item: itemStack(item, 1),
+      })
+      const outcome = equipFromInventory(storage, index, slot)
+      const max = maxDurability[index]
+      expect(outcome.result).toStrictEqual({
+        _tag: 'Equipped', item: { ...itemStack(item, 1), durability: { current: max, max } },
+      })
+      storage = outcome.storage
+    }
+
+    expect(storage.inventory.slots.every((slot) => slot === undefined)).toBe(true)
+    const saved = validatePlayerStorageSnapshot(storage)
+    expect(saved).toMatchObject({ _tag: 'Valid', storage: { equipment: storage.equipment } })
+  })
+
   it('rejects a malformed inventory slot at the persistence boundary', () => {
     const result = validatePlayerStorageSnapshot({
       inventory: { slots: [{}, ...Array.from({ length: 35 }, () => undefined)] },

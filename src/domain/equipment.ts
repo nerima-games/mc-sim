@@ -36,6 +36,22 @@ export type EquippableItemType =
   | 'iron_chestplate'
   | 'iron_leggings'
   | 'iron_boots'
+  | 'leather_helmet'
+  | 'leather_chestplate'
+  | 'leather_leggings'
+  | 'leather_boots'
+  | 'gold_helmet'
+  | 'gold_chestplate'
+  | 'gold_leggings'
+  | 'gold_boots'
+  | 'diamond_helmet'
+  | 'diamond_chestplate'
+  | 'diamond_leggings'
+  | 'diamond_boots'
+  | 'netherite_helmet'
+  | 'netherite_chestplate'
+  | 'netherite_leggings'
+  | 'netherite_boots'
   | 'flint_and_steel'
   | 'shears'
   | 'wooden_pickaxe'
@@ -53,6 +69,10 @@ export type EquippableItemType =
 
 const RUNTIME_EQUIPPABLE_ITEMS: ReadonlyArray<EquippableItemType> = [
   'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots',
+  'leather_helmet', 'leather_chestplate', 'leather_leggings', 'leather_boots',
+  'gold_helmet', 'gold_chestplate', 'gold_leggings', 'gold_boots',
+  'diamond_helmet', 'diamond_chestplate', 'diamond_leggings', 'diamond_boots',
+  'netherite_helmet', 'netherite_chestplate', 'netherite_leggings', 'netherite_boots',
   'flint_and_steel', 'shears', 'wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe',
   'wooden_hoe', 'stone_hoe', 'iron_hoe', 'diamond_hoe',
   'wooden_sword', 'stone_sword', 'iron_sword', 'diamond_sword',
