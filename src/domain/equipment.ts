@@ -241,9 +241,11 @@ export const isValidDurabilityForStack = (
   stack: ItemStack,
   value: unknown,
 ): value is Durability =>
-  isValidDurabilityForItem(stack.item, value) || (
-    isDamageableItemType(stack.item) && isDurability(value) &&
-    stack.components.maxDamage !== undefined && value.max === stack.components.maxDamage
+  stack.count === 1 && (
+    isValidDurabilityForItem(stack.item, value) || (
+      isDamageableItemType(stack.item) && isDurability(value) &&
+      stack.components.maxDamage !== undefined && value.max === stack.components.maxDamage
+    )
   )
 
 export const isEquipmentItem = (value: unknown): value is ValidEquipmentItem => {

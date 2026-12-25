@@ -124,6 +124,13 @@ describe('player storage', () => {
     expect(validatePlayerStorageSnapshot({
       ...storage, inventoryDurability: storage.inventoryDurability.map(() => null),
     })._tag).not.toBe('Valid')
+    const current = itemStack('shield', 1)
+    const stackable = { ...current, count: 2, components: {
+      ...current.components, maxStackSize: 64, maxDamage: undefined, damage: undefined,
+    } }
+    expect(validatePlayerStorageSnapshot({
+      ...storage, inventory: { slots: [stackable, ...rest] },
+    })).toMatchObject({ _tag: 'Invalid', error: { path: 'storage.inventoryDurability.0' } })
   })
 
   it('rejects a malformed inventory slot at the persistence boundary', () => {
