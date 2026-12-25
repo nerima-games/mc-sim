@@ -84,6 +84,30 @@ describe('enchantment table data', () => {
     expect(itemEnchantabilityOf(ENCHANTMENT_TABLE_BOOK)).toBe(1)
     expect(itemEnchantabilityOf('dirt')).toBe(0)
   })
+
+  // The `minecraft:enchantable` component of each item in vanilla 26.3.
+  const TOOLS = ['axe', 'hoe', 'pickaxe', 'shovel', 'sword'] as const
+  const ARMOR = ['boots', 'chestplate', 'helmet', 'leggings'] as const
+  const equipment = [
+    ...TOOLS.flatMap((tool) => [
+      [`wooden_${tool}`, 15], [`stone_${tool}`, 5], [`iron_${tool}`, 14],
+      [`gold_${tool}`, 22], [`diamond_${tool}`, 10], [`netherite_${tool}`, 15],
+    ] as const),
+    ...ARMOR.flatMap((piece) => [
+      [`leather_${piece}`, 15], [`iron_${piece}`, 9], [`gold_${piece}`, 25],
+      [`diamond_${piece}`, 10], [`netherite_${piece}`, 15],
+    ] as const),
+  ]
+
+  it.each(equipment)('gives %s the vanilla enchantability %i and an offer in every slot', (item, value) => {
+    expect(itemEnchantabilityOf(item)).toBe(value)
+    const offers = generateEnchantmentTableOffers({ item, bookshelfCount: ENCHANTMENT_TABLE_MAX_BOOKSHELVES, random: maxRandom() })
+    expect(offers.map((offer) => offer?.enchantments.length ?? 0).every((count) => count > 0)).toBe(true)
+  })
+
+  it.each(['elytra', 'shield'] as const)('leaves %s out of the table, as vanilla does', (item) => {
+    expect(itemEnchantabilityOf(item)).toBe(0)
+  })
 })
 
 describe('enchantment table level calculation', () => {
