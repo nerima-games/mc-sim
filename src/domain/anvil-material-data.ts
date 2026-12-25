@@ -57,6 +57,7 @@ const VANILLA_REPAIR_MATERIALS: ReadonlyArray<readonly [DamageableItemType, Item
   ['fishing_rod', 'string'],
   ['flint_and_steel', 'iron_ingot'],
   ['shears', 'iron_ingot'],
+  ['shield', 'oak_planks'],
 ]
 
 const ANVIL_MATERIAL_REPAIR_RATIO = 0.25

@@ -91,6 +91,48 @@ describe('player storage', () => {
     expect(saved).toMatchObject({ _tag: 'Valid', storage: { equipment: storage.equipment } })
   })
 
+  it('holds a shield in the off hand, keeps it through a saved snapshot and wears it out', () => {
+    const shield = itemStack('shield', 1)
+    const durability = { current: 336, max: 336 }
+    const storage = storageFromInventory({
+      slots: [shield, ...Array.from({ length: 35 }, () => undefined)],
+    })
+    expect(storage.inventoryDurability[0]).toStrictEqual(durability)
+    expect(equipFromInventory(storage, 0, 'chest').result).toStrictEqual({ _tag: 'Incompatible', item: shield })
+
+    const equipped = equipFromInventory(storage, 0, 'offhand')
+    expect(equipped.result).toStrictEqual({ _tag: 'Equipped', item: { ...shield, durability } })
+    expect(validatePlayerStorageSnapshot(equipped.storage)).toMatchObject({
+      _tag: 'Valid', storage: { equipment: equipped.storage.equipment },
+    })
+
+    const worn = damageAt(equipped.storage, { _tag: 'Equipment', slot: 'offhand' }, 335)
+    expect(worn.result).toMatchObject({ _tag: 'Damaged', item: { durability: { current: 1, max: 336 } } })
+    const broken = damageAt(worn.storage, { _tag: 'Equipment', slot: 'offhand' }, 1)
+    expect(broken.result).toMatchObject({ _tag: 'Broken', applied: 1 })
+    expect(broken.storage.equipment.slots.offhand).toBeNull()
+  })
+
+  it('rejects a saved stack of shields and a saved shield without durability', () => {
+    const storage = storageFromInventory({
+      slots: [itemStack('shield', 1), ...Array.from({ length: 35 }, () => undefined)],
+    })
+    const [, ...rest] = storage.inventory.slots
+    expect(validatePlayerStorageSnapshot({
+      ...storage, inventory: { slots: [{ ...itemStack('shield', 1), count: 2 }, ...rest] },
+    })._tag).not.toBe('Valid')
+    expect(validatePlayerStorageSnapshot({
+      ...storage, inventoryDurability: storage.inventoryDurability.map(() => null),
+    })._tag).not.toBe('Valid')
+    const current = itemStack('shield', 1)
+    const stackable = { ...current, count: 2, components: {
+      ...current.components, maxStackSize: 64, maxDamage: undefined, damage: undefined,
+    } }
+    expect(validatePlayerStorageSnapshot({
+      ...storage, inventory: { slots: [stackable, ...rest] },
+    })).toMatchObject({ _tag: 'Invalid', error: { path: 'storage.inventoryDurability.0' } })
+  })
+
   it('rejects a malformed inventory slot at the persistence boundary', () => {
     const result = validatePlayerStorageSnapshot({
       inventory: { slots: [{}, ...Array.from({ length: 35 }, () => undefined)] },
