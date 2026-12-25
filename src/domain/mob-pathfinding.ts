@@ -493,11 +493,16 @@ const enqueueFalls = (search: Search, column: SearchColumn, parent: QueueEntry):
   }
 }
 
+const clearCellAbove = (grid: SearchGrid, cell: SearchCell): SearchCell | undefined => {
+  const up = cellAt(grid, cell.column, cell.position.y + 1)
+  return up !== undefined && isBodyClear(grid, up) ? up : undefined
+}
+
 const enqueueClimb = (search: Search, parent: QueueEntry): void => {
   const { grid } = search
   const { cell } = parent
-  const up = cellAt(grid, cell.column, cell.position.y + 1)
-  if (up === undefined || !isBodyClear(grid, up)) return
+  const up = clearCellAbove(grid, cell)
+  if (up === undefined) return
   const climb = climbMove(grid, up) ?? climbMove(grid, cell)
   if (climb !== undefined) enqueue(search, up, parent.g + 2, climb, parent)
 }
@@ -505,10 +510,11 @@ const enqueueClimb = (search: Search, parent: QueueEntry): void => {
 const expand = (search: Search, entry: QueueEntry): void => {
   const { grid } = search
   const { column: origin, position: { y } } = entry.cell
+  const canJump = search.canJump && clearCellAbove(grid, entry.cell) !== undefined
   for (const column of neighboursOf(grid, origin)) {
     if (column === undefined) continue
     enqueueStanding(search, cellAt(grid, column, y), WALK, entry)
-    if (search.canJump) enqueueStanding(search, cellAt(grid, column, y + 1), JUMP, entry)
+    if (canJump) enqueueStanding(search, cellAt(grid, column, y + 1), JUMP, entry)
     enqueueFalls(search, column, entry)
   }
   if (search.canClimb) enqueueClimb(search, entry)

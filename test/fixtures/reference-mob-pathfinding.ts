@@ -9,7 +9,7 @@ import type {
   MobPathfindingSettings,
 } from '../../src/domain/mob-pathfinding.js'
 
-/** The search as released in mc-sim 0.18.0, kept as the oracle for the optimized one. */
+/** The search as released in mc-sim 0.18.0 plus the headroom rule for jumps, kept as the oracle for the optimized one. */
 type SearchSettings = MobPathfindingSettings
 type PositionKey = string
 
@@ -225,12 +225,15 @@ const transitionsFrom = (
     { x: 0, z: -1 },
   ] as const
 
+  const above = offsetCell(cell, 0, 1, 0)
+  const canJump = (profile.kind === 'spider' || (profile.kind === 'ground' && profile.canJump)) &&
+    above !== undefined && checks.isBodyClear(above)
+
   for (const direction of directions) {
     const sameLevel = offsetCell(cell, direction.x, 0, direction.z)
     if (sameLevel === undefined) continue
     if (checks.canStand(sameLevel)) transitions.push(pathStep(sameLevel, 'walk'))
 
-    const canJump = profile.kind === 'spider' || (profile.kind === 'ground' && profile.canJump)
     if (canJump) {
       const stepUp = offsetCell(sameLevel, 0, 1, 0)
       if (stepUp !== undefined && checks.canStand(stepUp)) transitions.push(pathStep(stepUp, 'jump'))
