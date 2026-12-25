@@ -588,6 +588,32 @@ it('handles safe-integer movement bounds with typed no-path results', () => {
   }
 })
 
+it.each([
+  { name: 'a ground mob', profile: ground(), ceilingY: 3 },
+  { name: 'a spider', profile: spider, ceilingY: 2 },
+])('does not send $name up a step while the ceiling over it is too low', ({ profile, ceilingY }) => {
+  const outcomeUnder = (ceiling: number, maxZ: number) => planned(planMobPathsForTick({
+    requests: [{ start: cell(0, 1, 0), goal: cell(1, 2, 0), profile }],
+    world: world({
+      bounds: { minX: 0, maxX: 1, minY: 0, maxY: 5, minZ: 0, maxZ },
+      solids: [cell(1, 1, 0), cell(1, 1, 1), cell(0, ceiling, 0)],
+    }),
+  }))?.outcomes[0]
+
+  expect(outcomeUnder(ceilingY, 0)).toEqual({ _tag: 'PathFailed', failure: { _tag: 'NoPath' } })
+
+  const around = outcomeUnder(ceilingY, 1)
+  expect(around?._tag).toBe('PathFound')
+  if (around?._tag !== 'PathFound') return
+  expect(around.path[1]).toEqual({ ...cell(0, 1, 1), action: 'walk' })
+  expect(around.path.at(-1)).toMatchObject(cell(1, 2, 0))
+
+  const direct = outcomeUnder(ceilingY + 1, 0)
+  expect(direct?._tag).toBe('PathFound')
+  if (direct?._tag !== 'PathFound') return
+  expect(direct.path[1]).toEqual({ ...cell(1, 2, 0), action: 'jump' })
+})
+
 it('keeps spider movement grounded when there is no clearance above its current cell', () => {
   const overheadBlockedWorld = world({
     bounds: { minX: 0, maxX: 1, minY: 0, maxY: 3, minZ: 0, maxZ: 0 },
@@ -765,6 +791,7 @@ const assertPathUsesLegalGroundEdges = (
       expect(horizontal).toBe(1)
       expect(rise).toBe(1)
       expect(profile.kind === 'ground' && profile.canJump).toBe(true)
+      expect(independentlyClear(cell(previous.x, previous.y + 1, previous.z), profile, port)).toBe(true)
     } else if (current.action === 'fall') {
       expect(horizontal).toBe(1)
       expect(rise).toBeLessThan(0)
