@@ -694,7 +694,7 @@ const advanceCookingInterval = (
   const fuelTimeRemainingSecs = FixedDurationSecs.result(state.fuelTimeRemainingSecs - step)
   const cookProgressValue = state.cookProgressSecs + step
   const cookProgressSecs = FixedDurationSecs.result(
-    Math.abs(cookTimeSecs - cookProgressValue) <= Number.EPSILON * Math.max(1, cookTimeSecs)
+    Math.abs(cookTimeSecs - cookProgressValue) <= 1e-9
       ? cookTimeSecs
       : cookProgressValue,
   )
