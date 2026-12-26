@@ -296,6 +296,25 @@ describe('furnace progression', () => {
     }),
   )
 
+  it.effect('completes a 10-second recipe across 200 0.05-second fuel intervals', () =>
+    Effect.sync(() => {
+      for (const fuel of ['wooden_pickaxe', 'wooden_hoe', 'wooden_sword', 'door'] as const) {
+        let state = furnaceWith({ input: itemStack('raw_iron', 1), fuel: itemStack(fuel, 1) })
+        let smelted = 0
+
+        for (let tick = 0; tick < 200; tick += 1) {
+          const outcome = advanceFurnace(state, 0.05, STARTER_SMELTING_RECIPES, STARTER_FUEL_RULES)
+          state = outcome.state
+          smelted += outcome.smelted
+        }
+
+        expect(smelted).toBe(1)
+        expect(state.input).toBeNull()
+        expect(state.output).toStrictEqual(itemStack('iron_ingot', 1))
+      }
+    }),
+  )
+
   it.effect('invalid input resets progress without ticking an existing burn', () =>
     Effect.sync(() => {
       const outcome = advanceFurnace(
