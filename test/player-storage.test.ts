@@ -241,8 +241,8 @@ describe('player storage', () => {
     if (stack === undefined || durability === null) throw new Error('damageable stack is missing its durability')
     expect(Eq.isValidDurabilityForItem(stack.item, durability)).toBe(true)
 
-    const failure = Eq.equipmentItem(itemStack('stone', 1), null)
-    if (Result.isSuccess(failure)) throw new Error('non-damageable equipment unexpectedly passed')
+    const failure = Eq.equipmentItem(itemStack('iron_helmet', 1), null)
+    if (Result.isSuccess(failure)) throw new Error('equipment without its durability unexpectedly passed')
 
     const equipmentItemSpy = vi.spyOn(Eq, 'equipmentItem').mockReturnValue(failure)
     try {
@@ -569,19 +569,64 @@ describe('player storage', () => {
     }),
   )
 
-  it.effect('keeps bows out of equipment slots', () =>
+  // Java Edition: the off hand holds any stack (https://minecraft.wiki/w/Dual_wielding).
+  it.effect('keeps bows out of armor slots and holds one in the off hand', () =>
     Effect.gen(function* () {
       const service = yield* makeInventoryService()
       yield* service.add('bow', 1)
 
-      expect(yield* service.equipFromInventory(0, 'offhand')).toMatchObject({
+      expect(yield* service.equipFromInventory(0, 'chest')).toMatchObject({
         _tag: 'Incompatible', item: { item: 'bow' },
       })
-      expect((yield* service.storageSnapshot).inventoryDurability[0]).toStrictEqual({
-        current: 384, max: 384,
+      expect(yield* service.equipFromInventory(0, 'offhand')).toMatchObject({
+        _tag: 'Equipped', item: { item: 'bow', durability: { current: 384, max: 384 } },
       })
+      const { inventory, inventoryDurability } = yield* service.storageSnapshot
+      expect(inventory.slots[0]).toBeUndefined()
+      expect(inventoryDurability[0]).toBeNull()
     }),
   )
+
+  it.effect('moves a whole stack to the off hand and back', () =>
+    Effect.gen(function* () {
+      const service = yield* makeInventoryService()
+      yield* service.add('torch', 64)
+
+      expect(yield* service.equipFromInventory(0, 'offhand')).toMatchObject({
+        _tag: 'Equipped', item: { item: 'torch', count: 64, durability: null },
+      })
+      expect((yield* service.storageSnapshot).inventory.slots[0]).toBeUndefined()
+      expect(yield* service.unequipToInventory('offhand', 5)).toMatchObject({ _tag: 'Unequipped', slotIndex: 5 })
+      expect((yield* service.storageSnapshot).inventory.slots[5]).toStrictEqual(itemStack('torch', 64))
+    }),
+  )
+
+  it.effect('wears one skull and leaves the rest of its stack in the inventory', () =>
+    Effect.gen(function* () {
+      const service = yield* makeInventoryService()
+      yield* service.add('wither_skeleton_skull', 3)
+
+      expect(yield* service.equipFromInventory(0, 'head')).toMatchObject({
+        _tag: 'Equipped', item: { item: 'wither_skeleton_skull', count: 1, durability: null },
+      })
+      const storage = yield* service.storageSnapshot
+      expect(storage.inventory.slots[0]).toStrictEqual(itemStack('wither_skeleton_skull', 2))
+      expect(storage.inventoryDurability[0]).toBeNull()
+      expect(validatePlayerStorageSnapshot(storage)._tag).toBe('Valid')
+    }),
+  )
+
+  it('refuses to equip a stackable item that carries a durability', () => {
+    const storage = storageFromInventory({
+      slots: [itemStack('torch', 2), ...Array.from({ length: 35 }, () => undefined)],
+    })
+    const corrupt = {
+      ...storage, inventoryDurability: [{ current: 1, max: 1 }, ...storage.inventoryDurability.slice(1)],
+    }
+    expect(equipFromInventory(corrupt, 0, 'offhand')).toStrictEqual({
+      storage: corrupt, result: { _tag: 'InvalidDurability', item: itemStack('torch', 2) },
+    })
+  })
 
   it.effect('initializes and damages wooden and stone pickaxes in inventory', () =>
     Effect.gen(function* () {

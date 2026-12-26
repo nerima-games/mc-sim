@@ -67,8 +67,10 @@ export type EquippableItemType =
   | 'iron_sword'
   | 'diamond_sword'
   | 'shield'
+  | 'elytra'
+  | 'wither_skeleton_skull'
 
-const RUNTIME_EQUIPPABLE_ITEMS: ReadonlyArray<EquippableItemType> = [
+const RUNTIME_EQUIPPABLE_ITEMS = [
   'iron_helmet', 'iron_chestplate', 'iron_leggings', 'iron_boots',
   'leather_helmet', 'leather_chestplate', 'leather_leggings', 'leather_boots',
   'gold_helmet', 'gold_chestplate', 'gold_leggings', 'gold_boots',
@@ -77,8 +79,8 @@ const RUNTIME_EQUIPPABLE_ITEMS: ReadonlyArray<EquippableItemType> = [
   'flint_and_steel', 'shears', 'wooden_pickaxe', 'stone_pickaxe', 'iron_pickaxe', 'diamond_pickaxe',
   'wooden_hoe', 'stone_hoe', 'iron_hoe', 'diamond_hoe',
   'wooden_sword', 'stone_sword', 'iron_sword', 'diamond_sword',
-  'shield',
-] satisfies ReadonlyArray<KernelEquippableItemType>
+  'shield', 'elytra',
+] as const satisfies ReadonlyArray<KernelEquippableItemType & EquippableItemType>
 
 export type DamageableItemType = KernelDamageableItemType
 
@@ -86,9 +88,14 @@ export function isEquipmentSlot(value: unknown): value is EquipmentSlot {
   return typeof value === 'string' && EQUIPMENT_SLOTS.some((slot) => slot === value)
 }
 
-/** Runtime slot choices are restricted to the sim's supported subset of the kernel catalog. */
-export const EQUIPMENT_CATALOG: Readonly<Partial<Record<EquippableItemType, EquipmentDefinition>>> =
-  buildRuntimeEquipmentCatalog(RUNTIME_EQUIPPABLE_ITEMS, KERNEL_EQUIPMENT_CATALOG, isEquipmentSlot)
+/**
+ * The slot each item goes to when it is equipped without naming one. Tools and shields go to the
+ * off hand; the off hand itself also holds every other item (see `isEquipmentItemForSlot`).
+ */
+export const EQUIPMENT_CATALOG: Readonly<Partial<Record<EquippableItemType, EquipmentDefinition>>> = {
+  ...buildRuntimeEquipmentCatalog(RUNTIME_EQUIPPABLE_ITEMS, KERNEL_EQUIPMENT_CATALOG, isEquipmentSlot),
+  wither_skeleton_skull: { slot: 'head' },
+}
 
 /** Static durability values are owned by the kernel catalog. */
 export const ITEM_DURABILITY_CATALOG: Readonly<Record<DamageableItemType, ItemDurabilityDefinition>> =
@@ -114,10 +121,6 @@ export type Durability = {
 /** An inventory-compatible stack with optional per-item durability state. */
 export type EquipmentItem = ItemStack & {
   readonly durability: Durability | null
-}
-
-export type ValidEquipmentItem = EquipmentItem & {
-  readonly durability: Durability
 }
 
 export type EquipmentSlots = Readonly<Record<EquipmentSlot, EquipmentItem | null>>
@@ -216,7 +219,6 @@ export const isDurability = (value: unknown): value is Durability => {
 const isEquipmentItemShape = (value: unknown): value is EquipmentItem => {
   if (!isRecord(value) || !hasExactKeys(value, ['item', 'count', 'components', 'durability'])) return false
   return isItemStack({ item: value['item'], count: value['count'], components: value['components'] }) &&
-    value['count'] === 1 &&
     (value['durability'] === null || isDurability(value['durability']))
 }
 
@@ -248,21 +250,22 @@ export const isValidDurabilityForStack = (
     )
   )
 
-export const isEquipmentItem = (value: unknown): value is ValidEquipmentItem => {
+/** A stack whose durability is exact: present for a damageable item, null for every other one. */
+export const isEquipmentItem = (value: unknown): value is EquipmentItem => {
   if (!isEquipmentItemShape(value)) return false
-  return isValidDurabilityForStack(value, value.durability)
+  return isDamageableItemType(value.item)
+    ? isValidDurabilityForStack(value, value.durability)
+    : value.durability === null
 }
 
-export function isEquipmentItemForSlot(
-  slot: EquipmentSlot,
-  item: EquipmentItem,
-): item is ValidEquipmentItem {
-  return equipmentDefinitionFor(item.item)?.slot === slot && isEquipmentItem(item)
-}
+/** Whether `slot` holds `item`: any stack in the off hand, one matching wearable in an armor slot. */
+export const isEquipmentItemForSlot = (slot: EquipmentSlot, item: EquipmentItem): boolean =>
+  isEquipmentItem(item) && (
+    slot === 'offhand' || (item.count === 1 && equipmentDefinitionFor(item.item)?.slot === slot)
+  )
 
 const equipmentItemForSlotSchema = (slot: EquipmentSlot): Schema.Codec<EquipmentItem, unknown> =>
-  EquipmentItemSchema.check(Schema.makeFilter((item) =>
-    item.durability !== null && isEquipmentItemForSlot(slot, item)))
+  EquipmentItemSchema.check(Schema.makeFilter((item) => isEquipmentItemForSlot(slot, item)))
 
 export const EquipmentSlotsSchema: Schema.Codec<EquipmentSlots, unknown> = Schema.Struct({
   head: Schema.NullOr(equipmentItemForSlotSchema('head')),
@@ -319,15 +322,15 @@ export const equipmentItem = (
     return Result.fail({
       _tag: 'EquipmentValidationError',
       path: 'item',
-      reason: 'expected a damageable item stack with count 1 and exact durability',
+      reason: 'expected an item stack with its exact durability',
     })
   }
   return Result.succeed(value)
 }
 
-const copyEquipmentItem = (item: ValidEquipmentItem): ValidEquipmentItem => ({
+const copyEquipmentItem = (item: EquipmentItem): EquipmentItem => ({
   ...item,
-  durability: { ...item.durability },
+  durability: item.durability === null ? null : { ...item.durability },
 })
 
 export const emptyEquipment = (): Equipment => ({
@@ -387,6 +390,7 @@ export const swapEquipment = (
   }
 }
 
+/** Wears the item in `slot`. An elytra stops at durability 1 and never breaks. */
 export const damageEquipment = (
   equipment: Equipment,
   slot: EquipmentSlot,
@@ -398,11 +402,12 @@ export const damageEquipment = (
 
   const item = equipment.slots[slot]
   if (item === null) return { equipment, result: { _tag: 'Empty' } }
-  if (item.durability === null) {
+  const wearable = (item.durability?.current ?? 0) - (item.item === 'elytra' ? 1 : 0)
+  if (item.durability === null || wearable <= 0) {
     return { equipment, result: { _tag: 'NotDamageable', item } }
   }
 
-  const applied = Math.min(amount, item.durability.current)
+  const applied = Math.min(amount, wearable)
   if (applied === item.durability.current) {
     return {
       equipment: { slots: { ...equipment.slots, [slot]: null } },
@@ -436,7 +441,7 @@ export const validateEquipmentSnapshot = (value: unknown): EquipmentValidationRe
     return invalid('equipment.slots', 'expected exactly head, chest, legs, feet, and offhand')
   }
 
-  const validatedSlots: Record<EquipmentSlot, ValidEquipmentItem | null> = {
+  const validatedSlots: Record<EquipmentSlot, EquipmentItem | null> = {
     head: null, chest: null, legs: null, feet: null, offhand: null,
   }
   for (const slot of EQUIPMENT_SLOTS) {

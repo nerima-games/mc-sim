@@ -306,8 +306,7 @@ describe('shaped matching translates', () => {
       expect(matchedId(gridOf('BB', ' S', ' S'))).toBe('mc-sim:stone-hoe')
       expect(matchedId(gridOf('II', ' S', ' S'))).toBe('mc-sim:iron-hoe')
       expect(matchedId(gridOf('DD', ' S', ' S'))).toBe('mc-sim:diamond-hoe')
-      // W1 leaves the default shaped-recipe symmetry setting disabled.
-      expect(matchedId(gridOf('PP', 'S ', 'S '))).toBe('NoMatch')
+      expect(matchedId(gridOf('PP', 'S ', 'S '))).toBe('mc-sim:wooden-hoe')
     }),
   )
 
@@ -433,45 +432,30 @@ describe('shaped matching translates', () => {
 })
 
 /*
- * Shaped mirror behavior is opt in through `assumeSymmetry`; the starter corpus
- * keeps the kernel default. Shapeless permutation remains covered by the
- * published starter rows below.
+ * Java Edition accepts every shaped recipe flipped left to right
+ * (https://minecraft.wiki/w/Crafting). Shapeless permutation
+ * remains covered by the published starter rows below.
  */
-describe('shaped matching mirrors only when symmetry is enabled', () => {
-  it.effect('the asymmetric starter shape does not match its mirror by default', () =>
+describe('shaped matching accepts the horizontal mirror of every pattern', () => {
+  it.effect('the asymmetric starter shape matches its mirror', () =>
     Effect.sync(() => {
       // Vanilla's flint and steel: an iron ingot above and left of a flint.
       expect(matchedId(gridOf('I ', ' F'))).toBe('mc-sim:flint-and-steel')
-      expect(matchedId(gridOf(' I', 'F '))).toBe('NoMatch')
-      const symmetric = shapedRecipe(
-        'test:symmetric-flint-and-steel',
-        ['I ', ' F'],
-        { I: 'iron_ingot', F: 'flint' },
-        itemStack('flint_and_steel', 1),
-        { assumeSymmetry: true },
-      )
-      expect(matchedId(gridOf(' I', 'F '), [symmetric])).toBe('test:symmetric-flint-and-steel')
+      expect(matchedId(gridOf(' I', 'F '))).toBe('mc-sim:flint-and-steel')
     }),
   )
 
-  it.effect('an enabled mirror travels with the translation, at every position', () =>
+  it.effect('the mirror travels with the translation, at every position', () =>
     Effect.sync(() => {
-      const symmetric = shapedRecipe(
-        'test:symmetric-flint-and-steel',
-        ['I ', ' F'],
-        { I: 'iron_ingot', F: 'flint' },
-        itemStack('flint_and_steel', 1),
-        { assumeSymmetry: true },
-      )
       for (const [ox, oy] of [0, 1].flatMap((y) => [0, 1].map((x) => [x, y] as const))) {
         const mirrored = placeAt(3, 3, [
           [ox + 1, oy, 'iron_ingot'],
           [ox, oy + 1, 'flint'],
         ])
-        expect({ ox, oy, id: matchedId(mirrored, [symmetric]) }).toStrictEqual({
+        expect({ ox, oy, id: matchedId(mirrored) }).toStrictEqual({
           ox,
           oy,
-          id: 'test:symmetric-flint-and-steel',
+          id: 'mc-sim:flint-and-steel',
         })
       }
     }),
@@ -483,22 +467,24 @@ describe('shaped matching mirrors only when symmetry is enabled', () => {
       // nor its horizontal mirror. Accepting it would invent recipes.
       expect(matchedId(gridOf(' F', 'I '))).toBe('NoMatch')
       expect(matchedId(gridOf('F ', ' I'))).toBe('NoMatch')
-      const symmetric = shapedRecipe(
-        'test:symmetric-flint-and-steel',
-        ['I ', ' F'],
-        { I: 'iron_ingot', F: 'flint' },
-        itemStack('flint_and_steel', 1),
-        { assumeSymmetry: true },
-      )
-      expect(matchedId(gridOf(' F', 'I '), [symmetric])).toBe('NoMatch')
-      expect(matchedId(gridOf('F ', ' I'), [symmetric])).toBe('NoMatch')
     }),
   )
 
-  it.effect('starter recipes leave symmetry disabled for every asymmetric shape', () =>
+  it.each([true, false])('mirrors left to right and never upside down when assumeSymmetry is %s', (assumeSymmetry) => {
+    const recipe = shapedRecipe(
+      'test:flint-and-steel',
+      ['I ', ' F'],
+      { I: 'iron_ingot', F: 'flint' },
+      itemStack('flint_and_steel', 1),
+      { assumeSymmetry },
+    )
+    expect(matchedId(gridOf(' I', 'F '), [recipe])).toBe('test:flint-and-steel')
+    expect(matchedId(gridOf(' F', 'I '), [recipe])).toBe('NoMatch')
+    expect(matchedId(gridOf('F ', ' I'), [recipe])).toBe('NoMatch')
+  })
+
+  it.effect('every asymmetric starter shape matches as written and mirrored', () =>
     Effect.sync(() => {
-      // At least one shipped pattern is not its own mirror. Its flipped layout
-      // does not match that recipe unless symmetry is enabled.
       const shaped = shapedIn(STARTER_RECIPES)
       expect(shaped.length).toBeGreaterThan(0)
 
@@ -510,7 +496,8 @@ describe('shaped matching mirrors only when symmetry is enabled', () => {
         // Laid out as written, and laid out flipped. Both are the same recipe.
         expect({ id: recipe.id, plain: matchedId(gridFromPattern(recipe.pattern, false)) })
           .toStrictEqual({ id: recipe.id, plain: recipe.id })
-        expect(matchedId(gridFromPattern(recipe.pattern, true), [recipe])).toBe('NoMatch')
+        expect({ id: recipe.id, mirrored: matchedId(gridFromPattern(recipe.pattern, true)) })
+          .toStrictEqual({ id: recipe.id, mirrored: recipe.id })
       }
     }),
   )
@@ -660,7 +647,7 @@ describe('the ambiguity rule', () => {
     }),
   )
 
-  it.effect('a mirrored pattern is not a same-shape conflict by default', () =>
+  it.effect('a mirrored pattern is a same-shape conflict, because both match the same grids', () =>
     Effect.sync(() => {
       const flipped = shapedRecipe(
         'test:flint-and-steel-mirror',
@@ -672,7 +659,9 @@ describe('the ambiguity rule', () => {
       const shipped = STARTER_RECIPES.filter((recipe) => recipe.id === 'mc-sim:flint-and-steel')
       expect(shipped).toHaveLength(1)
 
-      expect(conflictsIn([...shipped, flipped])).toStrictEqual([])
+      expect(conflictsIn([...shipped, flipped])).toStrictEqual([
+        { firstId: 'mc-sim:flint-and-steel', reason: 'same-shape', secondId: 'test:flint-and-steel-mirror' },
+      ])
     }),
   )
 
