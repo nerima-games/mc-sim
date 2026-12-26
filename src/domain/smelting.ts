@@ -692,7 +692,12 @@ const advanceCookingInterval = (
   const cookRemaining = cookTimeSecs - state.cookProgressSecs
   const step = Math.min(remaining, cookRemaining, state.fuelTimeRemainingSecs)
   const fuelTimeRemainingSecs = FixedDurationSecs.result(state.fuelTimeRemainingSecs - step)
-  const cookProgressSecs = FixedDurationSecs.result(state.cookProgressSecs + step)
+  const cookProgressValue = state.cookProgressSecs + step
+  const cookProgressSecs = FixedDurationSecs.result(
+    Math.abs(cookTimeSecs - cookProgressValue) <= 1e-9
+      ? cookTimeSecs
+      : cookProgressValue,
+  )
   return Result.flatMap(Result.all([fuelTimeRemainingSecs, cookProgressSecs]), ([fuelRemaining, cookProgress]) => {
     const nextState = { ...state, fuelTimeRemainingSecs: fuelRemaining, cookProgressSecs: cookProgress }
     const nextRemaining = remaining - step
