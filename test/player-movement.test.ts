@@ -682,8 +682,6 @@ describe('ladders', () => {
   )
   const start = { start: [0.5, 2, 0.5] } as const
 
-  // Climbing with the jump key keeps the body out of the wall. Pressing forward into a wall while
-  // climbing stalls in mc-physics 0.6.0 (see the pull request description), so it is not asserted.
   it.effect('climbs while jump is held', () =>
     run(
       Effect.gen(function* () {
@@ -696,6 +694,60 @@ describe('ladders', () => {
         // climbSpeed; it is still far above what a body without a ladder does (fall).
         expect(climbed).toBeGreaterThan(0.7 * climbSpeed * ticks * 0.05)
         expect(samples.at(-1)?.vy ?? 0).toBeCloseTo(climbSpeed, 3)
+      }),
+    ),
+  )
+
+  // Yaw 0 walks towards -Z, so `forward` presses the body into the wall behind the rungs.
+  const RUNGS = 5
+  const onWall = (by: number, bz: number): boolean => bz < 0 && by >= 0 && by < RUNGS
+  const wallLadder = makeConfig(
+    (_bx, by, bz) => by === -1 || onWall(by, bz),
+    (_bx, by, bz) =>
+      by === -1 || onWall(by, bz) ? PLAIN_BLOCK : bz === 0 && by >= 0 && by < RUNGS ? LADDER : 0,
+  )
+
+  it.effect.each([
+    { name: 'walking', sneak: false },
+    { name: 'sneaking', sneak: true },
+  ])('climbs five rungs onto the wall while pressed into it, $name', ({ sneak }) =>
+    run(
+      Effect.gen(function* () {
+        const samples = yield* walk(wallLadder, repeat(forward, 200), { start: [0.5, 0, 0.5], sneak })
+
+        expect(samples.some(({ y, z }) => y >= RUNGS && z < -Number(PLAYER_HALF_WIDTH))).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect('does not climb by walking where no wall stops the player', () =>
+    run(
+      Effect.gen(function* () {
+        // Ladders in a row along -Z with nothing behind them.
+        const row = makeConfig(
+          (_bx, by) => by === -1,
+          (_bx, by) => (by === -1 ? PLAIN_BLOCK : by < RUNGS ? LADDER : 0),
+        )
+        const samples = yield* walk(row, repeat(forward, 40), { start: [0.5, 0, 0.5] })
+
+        expect(samples.at(-1)?.z ?? 0).toBeLessThan(-1)
+        expect(Math.max(...samples.map(({ y }) => y))).toBeCloseTo(0, 9)
+      }),
+    ),
+  )
+
+  it.effect('keeps a sneaking player on a block that carries a ladder', () =>
+    run(
+      Effect.gen(function* () {
+        const onBlock = (bx: number, bz: number): boolean => bx === 0 && bz === 0
+        const post = makeConfig(
+          (bx, by, bz) => by === -1 && onBlock(bx, bz),
+          (bx, by, bz) => (!onBlock(bx, bz) ? 0 : by === -1 ? PLAIN_BLOCK : by === 0 ? LADDER : 0),
+        )
+        const samples = yield* walk(post, repeat(forward, 120), { start: [0.5, 0, 0.5], sneak: true })
+
+        expect(Math.min(...samples.map(({ y }) => y))).toBeGreaterThanOrEqual(0)
+        expect(samples.at(-1)?.z ?? 1).toBeLessThan(0)
       }),
     ),
   )
