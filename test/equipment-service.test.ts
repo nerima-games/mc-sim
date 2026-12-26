@@ -98,6 +98,18 @@ describe('EquipmentService', () => {
     }),
   )
 
+  it.effect('fails instead of silently keeping an item the slot does not hold', () =>
+    Effect.gen(function* () {
+      const service = yield* makeEquipmentService()
+      const error = yield* service.equip('chest', helmet()).pipe(Effect.flip)
+
+      expect(error).toMatchObject({ _tag: 'EquipmentValidationError', path: 'item' })
+      expect(yield* service.snapshot).toStrictEqual(emptyEquipment())
+      expect(yield* service.equip('head', {} as EquipmentItem).pipe(Effect.flip))
+        .toMatchObject({ _tag: 'EquipmentValidationError', path: 'item' })
+    }),
+  )
+
   it.effect('serializes concurrent damage so no durability update is lost', () =>
     Effect.gen(function* () {
       const service = yield* makeEquipmentService()

@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@effect/vitest'
-import { Effect, Result } from 'effect'
+import { Effect, Result, Schema } from 'effect'
 import { EQUIPMENT_CATALOG as KERNEL_EQUIPMENT_CATALOG } from '@nerima-games/mc-kernel/domain/equipment'
 import {
   damageEquipment,
@@ -7,6 +7,7 @@ import {
   durabilityForItem,
   emptyEquipment,
   EQUIPMENT_CATALOG,
+  EquipmentSchema,
   equip,
   equipmentDefinitionFor,
   equipmentItem as equipmentItemResult,
@@ -73,7 +74,11 @@ describe('equipment domain', () => {
       expect(equipmentDefinitionFor('stone_sword')).toStrictEqual({ slot: 'offhand' })
       expect(equipmentDefinitionFor('iron_sword')).toStrictEqual({ slot: 'offhand' })
       expect(equipmentDefinitionFor('diamond_sword')).toStrictEqual({ slot: 'offhand' })
-      for (const item of Object.keys(EQUIPMENT_CATALOG)) {
+      expect(equipmentDefinitionFor('elytra')).toStrictEqual({ slot: 'chest' })
+      expect(equipmentDefinitionFor('wither_skeleton_skull')).toStrictEqual({ slot: 'head' })
+      expect(Object.keys(EQUIPMENT_CATALOG).filter((item) => !Object.hasOwn(KERNEL_EQUIPMENT_CATALOG, item)))
+        .toStrictEqual(['wither_skeleton_skull'])
+      for (const item of Object.keys(EQUIPMENT_CATALOG).filter((name) => name !== 'wither_skeleton_skull')) {
         const definition = equipmentDefinitionFor(item as keyof typeof EQUIPMENT_CATALOG)
         expect(KERNEL_EQUIPMENT_CATALOG[item as keyof typeof KERNEL_EQUIPMENT_CATALOG].slots)
           .toContain(definition?.slot)
@@ -125,12 +130,13 @@ describe('equipment domain', () => {
     }),
   )
 
-  it.effect('constructs only valid catalog equipment with canonical durability', () =>
+  it.effect('constructs equipment only with canonical durability', () =>
     Effect.sync(() => {
       expect(equipmentItem(itemStack('iron_boots', 1))).toStrictEqual({
         ...itemStack('iron_boots', 1), durability: { current: 195, max: 195 },
       })
-      expect(Result.isFailure(equipmentItemResult(itemStack('stone', 1)))).toBe(true)
+      expect(equipmentItem(itemStack('stone', 64))).toStrictEqual({ ...itemStack('stone', 64), durability: null })
+      expect(Result.isFailure(equipmentItemResult(itemStack('stone', 1), durability(64, 64)))).toBe(true)
       expect(equipmentItem(itemStack('bow', 1))).toStrictEqual({
         ...itemStack('bow', 1), durability: { current: 384, max: 384 },
       })
@@ -172,6 +178,45 @@ describe('equipment domain', () => {
       expect(equip(initial, 'chest', helmet()).equipment).toBe(initial)
     }),
   )
+
+  // Java Edition: the off hand holds any stack (https://minecraft.wiki/w/Dual_wielding).
+  it.each([
+    ['torch', 64], ['bow', 1], ['iron_helmet', 1], ['wither_skeleton_skull', 3],
+  ] as const)('holds a stack of %s x%d in the off hand and restores it from a snapshot', (item, count) => {
+    const held = equipmentItem(itemStack(item, count))
+    const { equipment, result } = equip(emptyEquipment(), 'offhand', held)
+
+    expect(result).toBeNull()
+    expect(equippedAt(equipment, 'offhand')).toStrictEqual(held)
+    expect(validateEquipmentSnapshot(equipment)).toStrictEqual({ _tag: 'Valid', equipment })
+    expect(Result.isSuccess(Schema.decodeUnknownResult(EquipmentSchema)(equipment))).toBe(true)
+  })
+
+  // Java Edition: an armor slot holds one wearable item (https://minecraft.wiki/w/Head).
+  it('wears one skull on the head, never a stack of them', () => {
+    const one = equip(emptyEquipment(), 'head', equipmentItem(itemStack('wither_skeleton_skull', 1))).equipment
+    expect(equippedAt(one, 'head')).toMatchObject({ item: 'wither_skeleton_skull', count: 1, durability: null })
+    expect(damageEquipment(one, 'head', 1).result).toMatchObject({ _tag: 'NotDamageable' })
+
+    const empty = emptyEquipment()
+    const stack = equipmentItem(itemStack('wither_skeleton_skull', 2))
+    expect(equip(empty, 'head', stack).equipment).toBe(empty)
+    expect(equip(empty, 'chest', equipmentItem(itemStack('wither_skeleton_skull', 1))).equipment).toBe(empty)
+    expect(validateEquipmentSnapshot({ slots: { ...empty.slots, head: stack } })._tag).toBe('Invalid')
+  })
+
+  // https://minecraft.wiki/w/Elytra: "The damage ends at durability 1, so they can never fully break."
+  it('stops wearing an elytra at durability 1', () => {
+    const worn = equip(emptyEquipment(), 'chest', equipmentItem(itemStack('elytra', 1))).equipment
+    const tattered = damageEquipment(worn, 'chest', 432)
+
+    expect(tattered.result).toMatchObject({ _tag: 'Damaged', applied: 431 })
+    expect(equippedAt(tattered.equipment, 'chest')).toMatchObject({ item: 'elytra', durability: { current: 1, max: 432 } })
+    expect(damageEquipment(tattered.equipment, 'chest', 1)).toMatchObject({
+      equipment: tattered.equipment,
+      result: { _tag: 'NotDamageable' },
+    })
+  })
 
   it.effect('equips, replaces, and unequips while preserving durability', () =>
     Effect.sync(() => {
@@ -256,8 +301,6 @@ describe('equipment domain', () => {
       expect(emptyOutcome.result).toStrictEqual({ _tag: 'Empty' })
       expect(emptyOutcome.equipment).toBe(empty)
 
-      // A durability-less item can only arise outside the validated equip() path; damageEquipment
-      // is a pure function over Equipment and must handle it defensively regardless.
       const nonDamageable = {
         slots: { ...empty.slots, offhand: { ...itemStack('flint_and_steel', 1), durability: null } },
       }

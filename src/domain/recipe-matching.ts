@@ -185,10 +185,8 @@ const shapedIngredientAssignments = (
     for (let offsetX = bounds.minX; offsetX <= lastOffsetX; offsetX += 1) {
       const assignments = shapedIngredientAssignmentsAt(recipe, grid, offsetX, offsetY, false, itemTags)
       if (assignments !== undefined) return assignments
-      if (recipe.assumeSymmetry) {
-        const mirrored = shapedIngredientAssignmentsAt(recipe, grid, offsetX, offsetY, true, itemTags)
-        if (mirrored !== undefined) return mirrored
-      }
+      const mirrored = shapedIngredientAssignmentsAt(recipe, grid, offsetX, offsetY, true, itemTags)
+      if (mirrored !== undefined) return mirrored
     }
   }
   return undefined
@@ -376,10 +374,14 @@ const ingredientKey = (ingredient: CraftingIngredient): string => {
   return `tag:${ingredient.tag}:${ingredient.count}`
 }
 
-const patternKey = (recipe: ShapedRecipe): string =>
-  `${recipe.pattern.width}x${recipe.pattern.height}:${recipe.pattern.cells
-    .map((cell) => (cell === undefined ? '_' : ingredientKey(cell)))
-    .join('|')}`
+/** One key for a pattern and its horizontal mirror, which match the same grids. */
+const patternKey = ({ pattern: { width, height, cells } }: ShapedRecipe): string => {
+  const keys = cells.map((cell) => (cell === undefined ? '_' : ingredientKey(cell)))
+  const rows = Array.from({ length: height }, (_, y) => keys.slice(y * width, (y + 1) * width))
+  const written = rows.flat().join('|')
+  const mirrored = rows.flatMap((row) => row.toReversed()).join('|')
+  return `${width}x${height}:${written < mirrored ? written : mirrored}`
+}
 
 const ingredientsKey = (recipe: ShapelessRecipe): string =>
   recipe.ingredients.map(ingredientKey).sort().join('|')

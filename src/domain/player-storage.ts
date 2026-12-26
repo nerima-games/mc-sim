@@ -2,7 +2,7 @@ import * as Eq from './equipment.js'
 import * as Inv from './inventory.js'
 import { itemStackWithCount } from './item-stack.js'
 import { Result } from 'effect'
-import { isItemStack, isItemType, itemStackEqualsIgnoringCount, itemStacksCanMerge, maxStackCountForStack } from '@nerima-games/mc-kernel'
+import { StackCount, isItemStack, isItemType, itemStackEqualsIgnoringCount, itemStacksCanMerge, maxStackCountForStack } from '@nerima-games/mc-kernel'
 import type { ContainerStoredStack } from './container-storage.js'
 
 export const FLINT_AND_STEEL_MAX_DURABILITY: number =
@@ -130,16 +130,6 @@ const sameDurability = (
   ? right === null
   : right !== null && left !== undefined && left.current === right.current && left.max === right.max
 
-const isValidStoredStack = (value: unknown): value is ContainerStoredStack => {
-  if (!isRecord(value) || !hasExactKeys(value, ['item', 'count', 'components', 'durability'])) return false
-  const durability = value['durability']
-  const candidate = { item: value['item'], count: value['count'], components: value['components'] }
-  if (!isItemStack(candidate) || !isItemType(candidate.item)) return false
-  return Eq.isDamageableItemType(candidate.item)
-    ? candidate.count === 1 && Eq.isValidDurabilityForStack(candidate, durability)
-    : durability === null
-}
-
 export const emptyPlayerStorage = (): PlayerStorage => ({
   inventory: Inv.emptyInventory(),
   equipment: Eq.emptyEquipment(),
@@ -191,7 +181,7 @@ export const addStoredStack = (
   storage: PlayerStorage,
   stack: ContainerStoredStack,
 ): StorageOutcome<AddStoredStackResult> => {
-  if (!isValidStoredStack(stack)) return { storage, result: { _tag: 'InvalidStack' } }
+  if (!Eq.isEquipmentItem(stack)) return { storage, result: { _tag: 'InvalidStack' } }
 
   const slots = [...storage.inventory.slots]
   const inventoryDurability = [...storage.inventoryDurability]
@@ -241,6 +231,7 @@ export const addStoredStack = (
   }
 }
 
+/** Move the whole stack to the off hand, or one item of it to the armor slot it is worn in. */
 export const equipFromInventory = (
   storage: PlayerStorage,
   inventorySlot: number,
@@ -252,31 +243,41 @@ export const equipFromInventory = (
     return { storage, result: { _tag: 'InvalidEquipmentSlot' } }
   const stack = storage.inventory.slots[inventorySlot]
   if (stack === undefined) return { storage, result: { _tag: 'Empty' } }
-  const definition = Eq.equipmentDefinitionFor(stack.item)
-  if (definition?.slot !== equipmentSlot || stack.count !== 1 || !Eq.isDamageableItemType(stack.item))
+  if (equipmentSlot !== 'offhand' && Eq.equipmentDefinitionFor(stack.item)?.slot !== equipmentSlot)
     return { storage, result: { _tag: 'Incompatible', item: stack } }
   const occupied = storage.equipment.slots[equipmentSlot]
   if (occupied !== null) return { storage, result: { _tag: 'Occupied', item: occupied } }
 
   const storedDurability = storage.inventoryDurability[inventorySlot]
-  if (!Eq.isValidDurabilityForStack(stack, storedDurability)) {
+  const durabilityIsExact = Eq.isDamageableItemType(stack.item)
+    ? Eq.isValidDurabilityForStack(stack, storedDurability)
+    : storedDurability === null
+  if (storedDurability === undefined || !durabilityIsExact) {
     return { storage, result: { _tag: 'InvalidDurability', item: stack } }
   }
-  const item = Eq.equipmentItem(stack, storedDurability)
-  if (Result.isFailure(item)) {
-    return { storage, result: { _tag: 'EquipmentFailure', error: item.failure } }
+  const remainingCount = equipmentSlot === 'offhand' ? 0 : stack.count - 1
+  const split = Result.all([
+    Result.flatMap(StackCount.result(stack.count - remainingCount), (count) =>
+      Eq.equipmentItem({ ...stack, count }, storedDurability)),
+    remainingCount === 0
+      ? Result.succeed(undefined)
+      : Result.map(StackCount.result(remainingCount), (count) => ({ ...stack, count })),
+  ])
+  if (Result.isFailure(split)) {
+    return { storage, result: { _tag: 'EquipmentFailure', error: split.failure } }
   }
+  const [item, remaining] = split.success
   const slots = [...storage.inventory.slots]
-  slots[inventorySlot] = undefined
+  slots[inventorySlot] = remaining
   const inventoryDurability = [...storage.inventoryDurability]
   inventoryDurability[inventorySlot] = null
   return {
     storage: {
       inventory: { slots },
-      equipment: Eq.equip(storage.equipment, equipmentSlot, item.success).equipment,
+      equipment: Eq.equip(storage.equipment, equipmentSlot, item).equipment,
       inventoryDurability,
     },
-    result: { _tag: 'Equipped', item: item.success },
+    result: { _tag: 'Equipped', item },
   }
 }
 

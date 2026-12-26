@@ -60,8 +60,8 @@ export const makeEquipmentService = (): Effect.Effect<EquipmentServiceApi> =>
       if (!Equipment.isEquipmentSlot(slot)) {
         return Effect.fail(validationError('slot', 'expected an equipment slot'))
       }
-      if (!Equipment.isEquipmentItem(item)) {
-        return Effect.fail(validationError('item', 'expected a valid equipment item'))
+      if (!Equipment.isEquipmentItemForSlot(slot, item)) {
+        return Effect.fail(validationError('item', 'expected an item the equipment slot holds'))
       }
       return Ref.modify(state, (current) => {
         const outcome = Equipment.equip(current, slot, item)
