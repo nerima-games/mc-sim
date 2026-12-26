@@ -720,6 +720,22 @@ describe('ladders', () => {
     ),
   )
 
+  it.effect('does not climb by walking where no wall stops the player', () =>
+    run(
+      Effect.gen(function* () {
+        // Ladders in a row along -Z with nothing behind them.
+        const row = makeConfig(
+          (_bx, by) => by === -1,
+          (_bx, by) => (by === -1 ? PLAIN_BLOCK : by < RUNGS ? LADDER : 0),
+        )
+        const samples = yield* walk(row, repeat(forward, 40), { start: [0.5, 0, 0.5] })
+
+        expect(samples.at(-1)?.z ?? 0).toBeLessThan(-1)
+        expect(Math.max(...samples.map(({ y }) => y))).toBeCloseTo(0, 9)
+      }),
+    ),
+  )
+
   it.effect('keeps a sneaking player on a block that carries a ladder', () =>
     run(
       Effect.gen(function* () {
