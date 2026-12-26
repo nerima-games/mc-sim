@@ -576,9 +576,12 @@ export const simStages = (
         // slows a body that just stepped onto ice or off a ladder by where it ended up.
         const contextAfter = flying
           ? FLIGHT_CONTEXT
-          : yield* Effect.orDie(
-              Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
-            )
+          : {
+              ...(yield* Effect.orDie(
+                Effect.fromResult(movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
+              )),
+              horizontalCollision: resolvedBody.horizontalCollision,
+            }
         const onClimbable = yield* Effect.orDie(Effect.fromResult(isOnClimbable(contextAfter)))
         // Vanilla clears the fall distance every tick the body is flying, in water or on a ladder.
         if (flying || contextAfter.fluid === 'water' || onClimbable) {
