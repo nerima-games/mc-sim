@@ -692,6 +692,8 @@ const expectedExports = [
   'experienceCostOfLevel',
   'experienceLevel',
   'experienceProgress',
+  'explosionBlockOf',
+  'explosionBlockReach',
   'extractContainerItem',
   'findContainer',
   'findEntity',

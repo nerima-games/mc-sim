@@ -37,6 +37,16 @@ const destroyed = (source: typeof sources[number], resistance: number, distance:
 }
 
 describe('vanilla explosion expectations', () => {
+  it('distinguishes air from an unknown block ID', () => {
+    const airId = blockIdOf('air')
+    if (Option.isNone(airId)) throw new Error('unknown air block')
+    expect(explosionBlockOf(airId.value, { blueSkull: false })).toMatchObject({
+      _tag: 'Success', success: { kind: 'air' },
+    })
+    expect(explosionBlockOf(65535 as never, { blueSkull: false })).toMatchObject({
+      _tag: 'Failure', failure: { _tag: 'ExplosionValidationFailure', path: 'blockId', reason: 'unknown block id' },
+    })
+  })
   for (const [type, resistance] of [...materials, ['water', 100], ['lava', 100]] as const) {
     it(`resolves ${type} and applies the blue skull cap`, () => {
       const id = blockIdOf(type as BlockType)

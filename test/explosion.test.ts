@@ -39,7 +39,7 @@ const entity = (id: string, x: number, y: number, z: number): Entity<null> => ({
 })
 
 describe('planExplosion', () => {
-  it('matches the origin/main literal oracle for a seeded block explosion', () => {
+  it('matches the vanilla ray oracle for a seeded block explosion', () => {
     const result = planExplosion({
       center: position(0.5, 0.5, 0.5),
       radius: 4,
@@ -54,7 +54,7 @@ describe('planExplosion', () => {
       entityEffects: result.entityEffects,
     }).toStrictEqual({
       destroyedBlocks: [{ x: 0, y: 0, z: 0 }, { x: 2, y: 0, z: 0 }],
-      visitedBlocks: 257,
+      visitedBlocks: 999,
       truncated: false,
       entityEffects: [],
     })
@@ -77,7 +77,7 @@ describe('planExplosion', () => {
   })
 
   it('is deterministic for a seed and lets the seed vary marginal blocks', () => {
-    const blocks = world([['2,0,0', 1]])
+    const blocks = world([['5,0,0', 1]])
     const request = { center: position(0.5, 0.5, 0.5), radius: 4, seed: 7, blocks, entities: [] }
     expect(planExplosion(request)).toStrictEqual(planExplosion(request))
     const outcomes = new Set(Array.from({ length: 32 }, (_, seed) =>
@@ -124,7 +124,7 @@ describe('planExplosion', () => {
     const plan = planExplosion({
       center: position(0.5, 0.5, 0.5), radius: 20, seed: 5, blocks: world([]),
       entities: [entity('e:1', 1, 0, 0), entity('e:2', 2, 0, 0)],
-      limits: { maxVisitedBlocks: 7, maxRaySteps: 2, maxAffectedEntities: 1 },
+      limits: { maxVisitedBlocks: 7, maxRaySteps: 4, maxAffectedEntities: 1 },
     })
     expect(plan.visitedBlocks).toBe(7)
     expect(plan.entityEffects.length).toBeLessThanOrEqual(1)
@@ -144,7 +144,7 @@ describe('planExplosion', () => {
   it('shares block reads for a large explosion instead of tracing every target independently', () => {
     let blockReads = 0
     const plan = planExplosion({
-      center: position(0.5, 0.5, 0.5), radius: 16, seed: 7,
+      center: position(0.5, 0.5, 0.5), radius: 20, seed: 7,
       blocks: () => {
         blockReads += 1
         return { kind: 'block', resistance: 0, destructible: true }
@@ -158,13 +158,16 @@ describe('planExplosion', () => {
   it('keeps large explosions deterministic and respects radial shielding', () => {
     const request = {
       center: position(0.5, 0.5, 0.5), radius: 16, seed: 11,
-      blocks: world([['8,0,0', 0]]), entities: [],
+      blocks: world([['7,0,0', 0]]), entities: [], limits: { maxVisitedBlocks: 200_000 },
     }
     const open = planExplosion(request)
-    const shielded = planExplosion({ ...request, blocks: world([['4,0,0', 20], ['8,0,0', 0]]) })
+    const targetBlocks = world([['7,0,0', 0]])
+    const shielded = planExplosion({ ...request, blocks: (cell) => cell.x === 4
+      ? { kind: 'block' as const, resistance: 100, destructible: true }
+      : targetBlocks(cell) })
     expect(open).toStrictEqual(planExplosion(request))
-    expect(open.destroyedBlocks).toContainEqual({ x: 8, y: 0, z: 0 })
-    expect(shielded.destroyedBlocks).not.toContainEqual({ x: 8, y: 0, z: 0 })
+    expect(open.destroyedBlocks).toContainEqual({ x: 7, y: 0, z: 0 })
+    expect(shielded.destroyedBlocks).not.toContainEqual({ x: 7, y: 0, z: 0 })
   })
 
   it('returns typed validation failures for invalid center, radius, seed, and damage', () => {
@@ -192,6 +195,9 @@ describe('planExplosion', () => {
       ...request,
       center: position(0, 0, 0),
       radius: 64,
+      blocks: ({ x, y, z }) => x === 0 && z === 0 && (y === 0 || y === -1)
+        ? air()
+        : { kind: 'block', resistance: 1_000, destructible: true },
       entities: [entityAtCenter],
     })
     expect(Result.isSuccess(boundedDamage)).toBe(true)
@@ -217,6 +223,13 @@ describe('planExplosion', () => {
     })).toMatchObject({
       _tag: 'Failure',
       failure: { _tag: 'ExplosionValidationFailure', reason: 'expected a block snapshot' },
+    })
+    expect(planExplosionResult({
+      ...request,
+      blocks: () => ({ kind: 'unknown' }) as never,
+    })).toMatchObject({
+      _tag: 'Failure',
+      failure: { _tag: 'ExplosionValidationFailure', reason: 'expected air or block' },
     })
     expect(planExplosionResult({
       ...request,
@@ -367,29 +380,28 @@ describe('planExplosion', () => {
     expect(blockReads).toBe(0)
   })
 
-  it('returns a block-reader failure from entity exposure after block planning skips reads', () => {
+  it('returns a block-reader failure from entity exposure after block planning', () => {
     let blockReads = 0
     const result = planExplosionResult({
-      center: position(0.5, 0.5, 0.5),
-      radius: 2,
+      center: position(0.999, 0.5, 0.5),
+      radius: 0.01,
       seed: 1,
-      blocks: () => {
+      blocks: (cell) => {
         blockReads += 1
-        return null as never
+        return cell.x === 0 && cell.y === 0 && cell.z === 0 ? air() : null as never
       },
-      entities: [entity('exposure-target', 0.5, 0, 0.5)],
-      limits: { maxVisitedBlocks: 0 },
+      entities: [entity('exposure-target', 1.001, -0.4, 0.5)],
     })
 
     expect(result).toMatchObject({
       _tag: 'Failure',
       failure: {
         _tag: 'ExplosionValidationFailure',
-        path: 'blocks[0,0,0]',
+        path: 'blocks[1,0,0]',
         reason: 'expected a block snapshot',
       },
     })
-    expect(blockReads).toBe(3)
+    expect(blockReads).toBe(2)
   })
 
   it('never crosses an unloaded cell when a large explosion shares radial traces', () => {

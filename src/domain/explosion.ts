@@ -307,7 +307,6 @@ type Trace = { readonly loaded: boolean; readonly attenuation: number; readonly 
 const trace = (
   center: Position,
   destination: Position,
-  targetKey: string | undefined,
   blocks: ExplosionBlockReader,
   maxSteps: number,
 ): Trace => {
@@ -336,7 +335,7 @@ const trace = (
     previousKey = key
     const block = blocks(cell)
     if (block === undefined) return { loaded: false, attenuation, truncated: false }
-    if (key !== targetKey) attenuation += block.kind === 'air' ? 0.3 : block.resistance + 0.3
+    attenuation += block.kind === 'air' ? 0.3 : block.resistance + 0.3
   }
   return { loaded: true, attenuation, truncated: false }
 }
@@ -352,7 +351,7 @@ const entityExposure = (
   let visible = 0
   let truncated = false
   for (const height of heights) {
-    const result = trace(center, positionOf(entity.feetPosition.x, entity.feetPosition.y + height, entity.feetPosition.z), undefined, blocks, maxSteps)
+    const result = trace(center, positionOf(entity.feetPosition.x, entity.feetPosition.y + height, entity.feetPosition.z), blocks, maxSteps)
     truncated ||= result.truncated
     if (result.loaded && result.attenuation < 1) visible += 1
   }
