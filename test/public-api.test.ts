@@ -657,7 +657,7 @@ it.effect('matches explosion outputs recorded from the pre-migration main revisi
         seed: row.input.seed,
         blocks: ({ x, y, z }) => {
           if (row.input.blockWorld === 'all-destructible') {
-            return { resistance: 0, destructible: true }
+            return { kind: 'block', resistance: 0, destructible: true }
           }
           if (
             row.input.blockWorld === 'single-target' &&
@@ -666,9 +666,9 @@ it.effect('matches explosion outputs recorded from the pre-migration main revisi
             row.input.targetBlock.y === y &&
             row.input.targetBlock.z === z
           ) {
-            return { resistance: 0, destructible: true }
+            return { kind: 'block', resistance: 0, destructible: true }
           }
-          return { resistance: 0, destructible: false }
+          return { kind: 'air' }
         },
         entities: row.input.entities.map((entity) => ({
           id: EntityId(entity.id),

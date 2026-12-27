@@ -22,7 +22,7 @@ it('explosion block resistance and limits remain typed and finite for hostile nu
       center: makePosition(0.5, 0.5, 0.5),
       radius: 1,
       seed: value.seed,
-      blocks: () => ({ resistance: value.resistance, destructible: false }),
+      blocks: () => ({ kind: 'block', resistance: value.resistance, destructible: false }),
       entities: [],
       limits: { maxVisitedBlocks: value.maxVisitedBlocks },
     }

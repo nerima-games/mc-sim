@@ -20,14 +20,14 @@ const planExplosion = (request: Parameters<typeof planExplosionResult>[0]) =>
   unwrap(planExplosionResult(request))
 
 const key = ({ x, y, z }: ExplosionBlockPosition): string => `${x},${y},${z}`
-const air = () => ({ resistance: 0, destructible: false })
+const air = () => ({ kind: 'air' as const })
 const world = (entries: ReadonlyArray<readonly [string, number]>, unloaded: ReadonlyArray<string> = []) => {
   const cells = new Map(entries)
   const absent = new Set(unloaded)
   return (cell: ExplosionBlockPosition) => absent.has(key(cell))
     ? undefined
     : cells.has(key(cell))
-      ? { resistance: cells.get(key(cell)) ?? 0, destructible: true }
+      ? { kind: 'block' as const, resistance: cells.get(key(cell)) ?? 0, destructible: true }
       : air()
 }
 const entity = (id: string, x: number, y: number, z: number): Entity<null> => ({
@@ -147,7 +147,7 @@ describe('planExplosion', () => {
       center: position(0.5, 0.5, 0.5), radius: 16, seed: 7,
       blocks: () => {
         blockReads += 1
-        return { resistance: 0, destructible: true }
+        return { kind: 'block', resistance: 0, destructible: true }
       },
       entities: [],
     })
@@ -204,7 +204,7 @@ describe('planExplosion', () => {
       center: position(0.5, 0.5, 0.5),
       radius: 2,
       seed: 1,
-      blocks: () => ({ resistance: Number.NaN, destructible: true }),
+      blocks: () => ({ kind: 'block' as const, resistance: Number.NaN, destructible: true }),
       entities: [],
     }
     expect(planExplosionResult(request)).toMatchObject({
@@ -220,21 +220,21 @@ describe('planExplosion', () => {
     })
     expect(planExplosionResult({
       ...request,
-      blocks: () => ({ resistance: 0, destructible: 'true' }) as never,
+      blocks: () => ({ kind: 'block', resistance: 0, destructible: 'true' }) as never,
     })).toMatchObject({
       _tag: 'Failure',
       failure: { _tag: 'ExplosionValidationFailure', reason: 'must be a boolean' },
     })
     expect(planExplosionResult({
       ...request,
-      blocks: () => ({ resistance: -1, destructible: true }),
+      blocks: () => ({ kind: 'block', resistance: -1, destructible: true }),
     })).toMatchObject({
       _tag: 'Failure',
       failure: { _tag: 'ExplosionValidationFailure', path: expect.stringContaining('.resistance') },
     })
     expect(planExplosionResult({
       ...request,
-      blocks: () => ({ resistance: Number.MAX_VALUE, destructible: true }),
+      blocks: () => ({ kind: 'block', resistance: Number.MAX_VALUE, destructible: true }),
     })).toMatchObject({
       _tag: 'Failure',
       failure: { _tag: 'ExplosionValidationFailure', path: expect.stringContaining('.resistance') },

@@ -57,6 +57,7 @@ const blockPosition = (x: number, y: number, z: number) =>
   Schema.decodeUnknownSync(BlockPositionSchema)({ x, y, z })
 
 const blocks: NonNullable<TntAdvanceRequest['blocks']> = () => ({
+  kind: 'block',
   resistance: 0,
   destructible: true,
 })
@@ -671,7 +672,7 @@ describe('TntService', () => {
       })
       const planned = yield* tnt.advance({
         ...advanceRequest(1, 1, 1),
-        blocks: () => ({ resistance: 0, destructible: false }),
+        blocks: () => ({ kind: 'air' }),
       })
       expect(Schema.decodeUnknownSync(TntAdvanceOutcomeSchema)(planned)).toEqual(planned)
       expect(planned._tag).toBe('DetonationPlanned')

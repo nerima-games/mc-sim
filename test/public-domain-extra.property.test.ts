@@ -463,7 +463,7 @@ it('explosion, primed-TNT, and projectile transitions validate hostile scalars b
       center,
       radius: value.radius,
       seed: value.seed,
-      blocks: () => ({ resistance: 0, destructible: false }),
+      blocks: () => ({ kind: 'air' as const }),
       entities: [],
     }
     assertResultContract(

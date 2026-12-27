@@ -1181,9 +1181,9 @@ mc-sim と一緒に到着する」と書いているものが `countOfKind` で�
 
 **爆発計画 API の破壊的変更。** `domain/explosion.ts` が爆発を計画し、
 `domain/primed-tnt.ts` が fuse の進行と爆発計画を組み合わせる。両 API は不正な値を成功値へ
-置き換えず、型付き検証失敗を返す。本節はこの API を記述する。旧 API からの非互換点は次のとおりである。
+置き換えず、型付き検証失敗を返す。旧 API からの非互換点は次のとおりである。
 
-- **同一 seed の破壊パターンが変わる**(旧 xorshift ハッシュ → kernel の `Math.sin` ベースの
+- **同一 seed の破壊パターンが変わる**(旧 xorshift ハッシュ → `Math.sin` ベースの
   ハッシュ)。保存済み seed をリプレイして同一の破壊結果を期待するホスト・fixture は影響を受ける。
 - `planExplosion` / `applyExplosionPlan` のジェネリック `<S>`（`ExplosionRequest<S>` /
   `ExplosionCommit<E, R>` 込み）が消え、非ジェネリックになった。
@@ -1194,10 +1194,21 @@ mc-sim と一緒に到着する」と書いているものが `countOfKind` で�
   `kind: 'primed' | 'detonated'` に変わった（下記 §8.1）。
 - `primeTnt` の `fuseSecs` は必須引数から省略可能引数になった（下記 §8.1）。
 
-`domain/explosion.ts` は、爆発の発生条件やブロック種別ごとのゲームルールを持たず、
-与えられた読み取り面から破壊対象・エンティティへのダメージ・ノックバックを計画する。
+`domain/explosion.ts` は、ブロックの読み取り面から破壊対象・エンティティへのダメージ・
+ノックバックを計画する。ブロック ID の変換には `explosionBlockOf` を使う。
 
 ```typescript
+type ExplosionBlock =
+  | { readonly kind: 'air' }
+  | { readonly kind: 'block'; readonly resistance: number; readonly destructible: boolean }
+
+declare const explosionBlockOf: (
+  blockId: BlockId,
+  options: { readonly blueSkull: boolean },
+) => Result.Result<ExplosionBlock, BlockRegistryResolutionFailure | ExplosionValidationFailure>
+
+declare const explosionBlockReach: (power: number) => number
+
 type ExplosionBlockReader = (
   position: ExplosionBlockPosition,
 ) => ExplosionBlock | undefined
@@ -1248,16 +1259,25 @@ declare const applyExplosionPlan: (
 ) => void
 ```
 
-`validateExplosionRequest`と`planExplosion`は不正な入力を`Failure`として返す。中心座標とseedは有限値、
-radiusは0以上`MAX_EXPLOSION_RADIUS`以下でなければならない。各中心座標の絶対値とradiusの和も`Number.MAX_SAFE_INTEGER`を
-超えてはならない。`planExplosion`は有効な入力に対して純粋であり、
-同じseed・snapshot・入力には同じ結果を返す。距離減衰、ブロック耐性、遮蔽を計算する。readerが
-`undefined`を返すセルは未ロード境界として扱う。その先へrayを進めず、破壊対象にも含めない。
+`radius` は爆発の威力であり、有限の 0 以上 `MAX_EXPLOSION_RADIUS` 以下でなければならない。
+`explosionBlockReach(radius)` はブロック破壊が届く距離を返す。威力 0 の場合は -0.3 を返す。
+ホストは正の威力に対して事前読み取りの範囲に使える。
+中心座標と seed は有限値で、seed の絶対値は `Number.MAX_SAFE_INTEGER` 以下である。
+中心座標と到達距離は安全なブロック座標の範囲に収まる必要がある。
+`validateExplosionRequest` と `planExplosion` は不正な入力を `Failure` として返す。
 
-エンティティへのダメージはkernelの`DamageAmountSchema`で検査し、有限で正かつ`Number.MAX_SAFE_INTEGER`以下の
-値だけを計画に含める。`planExplosion`が`Failure`を返した場合、呼び出し側は`applyExplosionPlan`を呼ばない。
+`explosionBlockOf` は未知の ID を失敗として返す。青いウィザーの頭蓋骨では `blueSkull: true` を渡す。
+`blueSkull: true` は水と溶岩を含むブロックの耐性に上限 0.8 を適用する。岩盤と End ポータル、枠、ゲートウェイは破壊しない。
+水没したブロックの状態はこの変換では扱わない。
+
+`planExplosion` は同じ seed と入力に同じ結果を返す。光線は空気では耐性を引かず、ブロックでは
+`(resistance + 0.3) * 0.3` を引く。reader が `undefined` を返すセルで光線を止める。
+空気、未ロード、破壊不可のセルは破壊対象に含めない。
+
+`planExplosion` が `Failure` を返した場合、呼び出し側は `applyExplosionPlan` を呼ばない。
 
 計算量は `maxVisitedBlocks`・`maxRaySteps`・`maxAffectedEntities` で制限できる。
+`maxVisitedBlocks` は読んだ異なるセルの数、`maxRaySteps` は光線 1 本あたりのステップ数である。
 上限に達した計画は `truncated: true` を返すため、ホストは適用・延期・破棄を明示的に選べる。
 
 計画と適用は分離されている。`applyExplosionPlan` は完成済みの `ExplosionMutation` を
