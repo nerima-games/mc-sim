@@ -54,6 +54,8 @@ import * as PublicTesting from '../src/testing/index.js'
 import type * as PublicTestingTypes from '../src/testing/index.js'
 
 type IntegratedPublicTypeSurface = readonly [
+  PublicApiTypes.ExplosionPower,
+  PublicApiTypes.ExplosionBlockReach,
   PublicApiTypes.CameraPoseError,
   PublicApiTypes.CameraOrientation,
   PublicApiTypes.SimPhysicsConfigError,
@@ -534,6 +536,8 @@ const integratedPublicRuntimeExports = [
   'ExperienceDelta',
   'ExperienceLevel',
   'ExperienceProgress',
+  'ExplosionBlockReach',
+  'ExplosionPower',
   'FoodSaturation',
   'FoodTimerSecs',
   'HealthAmount',

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from '@effect/vitest'
 import { blockIdOf, PositionAxis, position, type BlockType } from '@nerima-games/mc-kernel'
 import { Option, Result } from 'effect'
-import { explosionBlockOf, explosionBlockReach, planExplosion, type ExplosionBlockPosition } from '../src/domain/explosion'
+import { ExplosionPower, explosionBlockOf, explosionBlockReach, planExplosion, type ExplosionBlockPosition } from '../src/domain/explosion'
 
 const air = { kind: 'air' as const }
 const materials = [
@@ -69,8 +69,8 @@ describe('vanilla explosion expectations', () => {
     })
   }
   it('computes the specified maximum block reach', () => {
-    expect(explosionBlockReach(0)).toBe(-0.3)
-    expect([1, 3, 4, 5, 6, 7].map(explosionBlockReach)).toEqual([
+    expect(explosionBlockReach(ExplosionPower(0))).toBe(-0.3)
+    expect([1, 3, 4, 5, 6, 7].map((power) => explosionBlockReach(ExplosionPower(power)))).toEqual([
       1.5, 5.1, 6.8999999999999995, 8.4, 10.2, 12,
     ])
   })

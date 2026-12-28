@@ -1,5 +1,5 @@
 import { EntityIdSchema, PositionAxis, position, resolvedBlockOfId, type BlockId, type BlockRegistryResolutionFailure, type Position } from '@nerima-games/mc-kernel'
-import { Result, Schema } from 'effect'
+import { Brand, Result, Schema } from 'effect'
 import { isEntityId, type EntityId } from './entity-types.js'
 
 export type ExplosionBlockPosition = {
@@ -138,8 +138,13 @@ export const explosionBlockOf = (
     })
   })
 
-export const explosionBlockReach = (power: number): number =>
-  0.3 * (Math.ceil(1.3 * power / 0.22500001) - 1)
+export type ExplosionPower = number & Brand.Brand<'ExplosionPower'>
+export const ExplosionPower: Brand.Constructor<ExplosionPower> = Brand.nominal<ExplosionPower>()
+export type ExplosionBlockReach = number & Brand.Brand<'ExplosionBlockReach'>
+export const ExplosionBlockReach: Brand.Constructor<ExplosionBlockReach> = Brand.nominal<ExplosionBlockReach>()
+
+export const explosionBlockReach = (power: ExplosionPower): ExplosionBlockReach =>
+  ExplosionBlockReach(0.3 * (Math.ceil(1.3 * power / 0.22500001) - 1))
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -257,7 +262,7 @@ export const validateExplosionRequest = (
   ] as const
   for (const [path, value] of coordinates) {
     if (!Number.isFinite(value)) return Result.fail(validationFailure(path, 'must be finite'))
-    if (Math.abs(value) + explosionBlockReach(request.radius) + 1 > Number.MAX_SAFE_INTEGER) {
+    if (Math.abs(value) + explosionBlockReach(ExplosionPower(request.radius)) + 1 > Number.MAX_SAFE_INTEGER) {
       return Result.fail(validationFailure(path, 'must remain within safe block coordinates'))
     }
   }
