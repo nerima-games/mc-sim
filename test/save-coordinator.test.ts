@@ -53,6 +53,25 @@ const chunkKeys = (chunks: ReadonlyArray<DimensionChunk>): ReadonlyArray<string>
   [...chunks.map(({ dimension, chunk }) => `${dimension}:${String(chunk.coord.cx)},${String(chunk.coord.cz)}`)].sort()
 
 describe('SaveCoordinator', () => {
+  it.effect('loads a chunk saved by mc-sim 0.12 worldgen 0.9.2', () =>
+    Effect.gen(function* () {
+      const storage = yield* makeInMemoryStorage
+      const coord = chunkCoord(ChunkAxis(0), ChunkAxis(0))
+      const key = chunkSaveKey({ worldId: 'legacy-world', dimension: 'overworld' }, coord)
+      const bytes = readFileSync(new URL('./fixtures/worldgen-0.9.2-v3-envelope.json.gz', import.meta.url))
+      const envelope = Schema.decodeUnknownSync(SaveEnvelopeSchema)(JSON.parse(gunzipSync(bytes).toString('utf8')))
+      expect(envelope.version).toBe(3)
+      yield* storage.put(key, envelope)
+      const chunk = Option.getOrThrow(yield* loadFrom(CHUNK_FORMAT, key).pipe(Effect.provideService(StoragePort, storage)))
+      expect(chunk.coord).toStrictEqual(coord)
+      expect(chunk.blocks[0]).toBe(1)
+      expect(chunk.blocks[1]).toBe(126)
+      expect(Result.getOrThrow(decodeBlockState(BlockId(126), chunk.blockStates[1])))
+        .toStrictEqual({ facing: 'west', extended: true })
+      expect(chunk.naturalStructureIds).toStrictEqual(['structure'])
+    }),
+  )
+
   it.effect('publishes structure metadata and loads a worldgen 0.12 chunk', () =>
     Effect.gen(function* () {
       const storage = yield* makeInMemoryStorage

@@ -1207,7 +1207,11 @@ declare const explosionBlockOf: (
   options: { readonly blueSkull: boolean },
 ) => Result.Result<ExplosionBlock, BlockRegistryResolutionFailure | ExplosionValidationFailure>
 
-declare const explosionBlockReach: (power: number) => number
+type ExplosionPower = number & Brand.Brand<'ExplosionPower'>
+declare const ExplosionPower: Brand.Constructor<ExplosionPower>
+type ExplosionBlockReach = number & Brand.Brand<'ExplosionBlockReach'>
+declare const ExplosionBlockReach: Brand.Constructor<ExplosionBlockReach>
+declare const explosionBlockReach: (power: ExplosionPower) => ExplosionBlockReach
 
 type ExplosionBlockReader = (
   position: ExplosionBlockPosition,
@@ -1260,7 +1264,7 @@ declare const applyExplosionPlan: (
 ```
 
 `radius` は爆発の威力であり、有限の 0 以上 `MAX_EXPLOSION_RADIUS` 以下でなければならない。
-`explosionBlockReach(radius)` はブロック破壊が届く距離を返す。威力 0 の場合は -0.3 を返す。
+`explosionBlockReach(ExplosionPower(radius))` はブロック破壊が届く距離を `ExplosionBlockReach` で返す。威力 0 の場合は -0.3 を返す。
 ホストは正の威力に対して事前読み取りの範囲に使える。
 中心座標と seed は有限値で、seed の絶対値は `Number.MAX_SAFE_INTEGER` 以下である。
 中心座標と到達距離は安全なブロック座標の範囲に収まる必要がある。

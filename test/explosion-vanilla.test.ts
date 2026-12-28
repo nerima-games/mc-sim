@@ -144,12 +144,19 @@ describe('vanilla explosion expectations', () => {
       const center = { x: Math.floor(source.center[0]), y: Math.floor(source.center[1]), z: Math.floor(source.center[2]) }
       const sine = vi.spyOn(Math, 'sin').mockReturnValue(0.999999 / 43_758.5453)
       try {
-        const result = planExplosion({
+        const request = {
           center: positionOf(source.center), radius: source.power, seed: 1, entities: [],
-          blocks: (cell) => equal(cell, center) ? { kind: 'block', resistance: 100, destructible: true } : air,
-        })
+          blocks: (cell: ExplosionBlockPosition) => equal(cell, center)
+            ? { kind: 'block' as const, resistance: 100, destructible: true }
+            : { kind: 'block' as const, resistance: 0, destructible: true },
+        }
+        const result = planExplosion(request)
         if (Result.isFailure(result)) throw result.failure
         expect(result.success.destroyedBlocks).toStrictEqual([])
+        const unshielded = planExplosion({ ...request, blocks: (cell) => equal(cell, center)
+          ? air : { kind: 'block', resistance: 0, destructible: true } })
+        if (Result.isFailure(unshielded)) throw unshielded.failure
+        expect(unshielded.success.destroyedBlocks.length).toBeGreaterThan(0)
       } finally {
         sine.mockRestore()
       }

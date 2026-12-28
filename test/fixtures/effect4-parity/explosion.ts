@@ -1,3 +1,4 @@
+// Block-ray expectations: https://minecraft.wiki/w/Explosion
 export const explosionMainParityCases = [
   {
     name: 'integer seed block hash',
