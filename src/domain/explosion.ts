@@ -1,5 +1,5 @@
-import { EntityIdSchema, PositionAxis, position, type Position } from '@nerima-games/mc-kernel'
-import { Result, Schema } from 'effect'
+import { EntityIdSchema, PositionAxis, position, resolvedBlockOfId, type BlockId, type BlockRegistryResolutionFailure, type Position } from '@nerima-games/mc-kernel'
+import { Brand, Result, Schema } from 'effect'
 import { isEntityId, type EntityId } from './entity-types.js'
 
 export type ExplosionBlockPosition = {
@@ -8,12 +8,9 @@ export type ExplosionBlockPosition = {
   readonly z: number
 }
 
-export type ExplosionBlock = {
-  /** Blast resistance must be finite, non-negative and within the safe numeric range. */
-  readonly resistance: number
-  /** Bedrock-like cells participate in shielding but can never be destroyed. */
-  readonly destructible: boolean
-}
+export type ExplosionBlock =
+  | { readonly kind: 'air' }
+  | { readonly kind: 'block'; readonly resistance: number; readonly destructible: boolean }
 
 /** `undefined` means that the cell is not loaded and must not be crossed or changed. */
 export type ExplosionBlockReader = (position: ExplosionBlockPosition) => ExplosionBlock | undefined
@@ -123,14 +120,49 @@ const validationFailure = (path: string, reason: string): ExplosionValidationFai
   reason,
 })
 
+export const explosionBlockOf = (
+  blockId: BlockId,
+  options: { readonly blueSkull: boolean },
+): Result.Result<ExplosionBlock, BlockRegistryResolutionFailure | ExplosionValidationFailure> =>
+  Result.flatMap(resolvedBlockOfId(blockId), (resolved) => {
+    if (resolved === undefined) return Result.fail(validationFailure('blockId', 'unknown block id'))
+    if (resolved.type === 'air') return Result.succeed<ExplosionBlock>({ kind: 'air' })
+    const immune = resolved.type === 'bedrock' || resolved.type === 'end_portal' ||
+      resolved.type === 'end_portal_frame' || resolved.type === 'end_portal_frame_filled' ||
+      resolved.type === 'end_gateway'
+    const resistance = resolved.properties.blastResistance
+    return Result.succeed<ExplosionBlock>({
+      kind: 'block',
+      resistance: options.blueSkull && !immune ? Math.min(0.8, resistance) : resistance,
+      destructible: !immune,
+    })
+  })
+
+export type ExplosionPower = number & Brand.Brand<'ExplosionPower'>
+export const ExplosionPower: Brand.Constructor<ExplosionPower> = Brand.nominal<ExplosionPower>()
+export type ExplosionBlockReach = number & Brand.Brand<'ExplosionBlockReach'>
+export const ExplosionBlockReach: Brand.Constructor<ExplosionBlockReach> = Brand.nominal<ExplosionBlockReach>()
+
+export const explosionBlockReach = (power: ExplosionPower): ExplosionBlockReach =>
+  ExplosionBlockReach(0.3 * (Math.ceil(1.3 * power / 0.22500001) - 1))
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 const keyOf = ({ x, y, z }: ExplosionBlockPosition): string => `${x},${y},${z}`
 
-const checkedBlockReader = (reader: ExplosionBlockReader) => {
+const checkedBlockReader = (reader: ExplosionBlockReader, maxVisitedBlocks: number) => {
   let failure: ExplosionValidationFailure | undefined
+  let truncated = false
+  const cache = new Map<string, ExplosionBlock | undefined>()
   const read: ExplosionBlockReader = (blockPosition) => {
+    const key = keyOf(blockPosition)
+    if (cache.has(key)) return cache.get(key)
+    if (cache.size >= maxVisitedBlocks) {
+      truncated = true
+      return undefined
+    }
+    cache.set(key, undefined)
     const attemptedRead = Result.try({
       try: (): unknown => reader(blockPosition),
       catch: () => {
@@ -140,9 +172,21 @@ const checkedBlockReader = (reader: ExplosionBlockReader) => {
     })
     if (Result.isFailure(attemptedRead)) return undefined
     const value = attemptedRead.success
-    if (value === undefined) return undefined
+    if (value === undefined) {
+      cache.set(key, undefined)
+      return undefined
+    }
     if (!isRecord(value)) {
       failure ??= validationFailure(`blocks[${keyOf(blockPosition)}]`, 'expected a block snapshot')
+      return undefined
+    }
+    if (value['kind'] === 'air') {
+      const air: ExplosionBlock = { kind: 'air' }
+      cache.set(key, air)
+      return air
+    }
+    if (value['kind'] !== 'block') {
+      failure ??= validationFailure(`blocks[${key}]`, 'expected air or block')
       return undefined
     }
     const resistance = value['resistance']
@@ -161,9 +205,11 @@ const checkedBlockReader = (reader: ExplosionBlockReader) => {
       failure ??= validationFailure(`blocks[${keyOf(blockPosition)}].destructible`, 'must be a boolean')
       return undefined
     }
-    return { resistance, destructible }
+    const block: ExplosionBlock = { kind: 'block', resistance, destructible }
+    cache.set(key, block)
+    return block
   }
-  return { read, failure: () => failure }
+  return { read, failure: () => failure, visitedBlocks: () => cache.size, truncated: () => truncated }
 }
 
 const normaliseLimit = (
@@ -216,7 +262,7 @@ export const validateExplosionRequest = (
   ] as const
   for (const [path, value] of coordinates) {
     if (!Number.isFinite(value)) return Result.fail(validationFailure(path, 'must be finite'))
-    if (Math.abs(value) + request.radius > Number.MAX_SAFE_INTEGER) {
+    if (Math.abs(value) + explosionBlockReach(ExplosionPower(request.radius)) + 1 > Number.MAX_SAFE_INTEGER) {
       return Result.fail(validationFailure(path, 'must remain within safe block coordinates'))
     }
   }
@@ -261,22 +307,11 @@ const hashUnit = (seed: number, x: number, y: number, z: number): number => {
 const positionOf = (x: number, y: number, z: number): Position =>
   position(PositionAxis(x), PositionAxis(y), PositionAxis(z))
 
-// Preserve the established four-samples-per-block result for normal explosions.
-// Above this radius, sharing radial prefixes prevents a single large explosion
-// from tracing O(radius) samples independently for O(radius^3) target cells.
-const MAX_DIRECT_TRACE_RADIUS = 8
-
-type Trace = { readonly loaded: boolean; readonly attenuation: number; readonly steps: number }
-
-type RadialTrace = {
-  readonly attenuationTo: (target: ExplosionBlockPosition, distance: number) => Trace
-  readonly readBlock: ExplosionBlockReader
-}
+type Trace = { readonly loaded: boolean; readonly attenuation: number; readonly truncated: boolean }
 
 const trace = (
   center: Position,
   destination: Position,
-  targetKey: string | undefined,
   blocks: ExplosionBlockReader,
   maxSteps: number,
 ): Trace => {
@@ -284,12 +319,12 @@ const trace = (
   const dy = destination.y - center.y
   const dz = destination.z - center.z
   const distance = Math.hypot(dx, dy, dz)
-  if (distance === 0) return { loaded: true, attenuation: 0, steps: 0 }
+  if (distance === 0) return { loaded: true, attenuation: 0, truncated: false }
 
   // Four samples per block make thin walls reliable without an unbounded ray.
   const required = Math.max(1, Math.ceil(distance * 4))
   const samples = Math.min(required, maxSteps)
-  if (samples < required) return { loaded: false, attenuation: 0, steps: samples }
+  if (samples < required) return { loaded: false, attenuation: 0, truncated: true }
 
   let attenuation = 0
   let previousKey = ''
@@ -304,90 +339,10 @@ const trace = (
     if (key === previousKey) continue
     previousKey = key
     const block = blocks(cell)
-    if (block === undefined) return { loaded: false, attenuation, steps: step }
-    if (key !== targetKey) attenuation += block.resistance + 0.3
+    if (block === undefined) return { loaded: false, attenuation, truncated: false }
+    attenuation += block.kind === 'air' ? 0.3 : block.resistance + 0.3
   }
-  return { loaded: true, attenuation, steps: samples }
-}
-
-const radialTrace = (
-  center: Position,
-  blocks: ExplosionBlockReader,
-  maxSteps: number,
-): RadialTrace => {
-  const centerCell = {
-    x: Math.floor(center.x),
-    y: Math.floor(center.y),
-    z: Math.floor(center.z),
-  }
-  const centerKey = keyOf(centerCell)
-  const blockCache = new Map<string, ExplosionBlock | undefined>()
-  const pathCache = new Map<string, Trace>()
-
-  const readBlock = (blockPosition: ExplosionBlockPosition): ExplosionBlock | undefined => {
-    const key = keyOf(blockPosition)
-    if (blockCache.has(key)) return blockCache.get(key)
-    const block = blocks(blockPosition)
-    blockCache.set(key, block)
-    return block
-  }
-
-  const pathThrough = (cell: ExplosionBlockPosition): Trace => {
-    const key = keyOf(cell)
-    const cached = pathCache.get(key)
-    if (cached !== undefined) return cached
-
-    const block = readBlock(cell)
-    if (block === undefined) {
-      const result = { loaded: false, attenuation: 0, steps: 0 }
-      pathCache.set(key, result)
-      return result
-    }
-
-    if (key === centerKey) {
-      const result = {
-        loaded: true,
-        attenuation: block.resistance + 0.3,
-        steps: 1,
-      }
-      pathCache.set(key, result)
-      return result
-    }
-
-    const parent = {
-      x: cell.x - Math.sign(cell.x - centerCell.x),
-      y: cell.y - Math.sign(cell.y - centerCell.y),
-      z: cell.z - Math.sign(cell.z - centerCell.z),
-    }
-    const prefix = pathThrough(parent)
-    const result = prefix.loaded
-      ? {
-          loaded: true,
-          attenuation: prefix.attenuation + block.resistance + 0.3,
-          steps: prefix.steps + 1,
-        }
-      : prefix
-    pathCache.set(key, result)
-    return result
-  }
-
-  return {
-    readBlock,
-    attenuationTo: (target, distance) => {
-      if (keyOf(target) === centerKey) return { loaded: true, attenuation: 0, steps: 0 }
-      const required = Math.max(1, Math.ceil(distance * 4))
-      if (required > maxSteps) return { loaded: false, attenuation: 0, steps: maxSteps }
-      const parent = {
-        x: target.x - Math.sign(target.x - centerCell.x),
-        y: target.y - Math.sign(target.y - centerCell.y),
-        z: target.z - Math.sign(target.z - centerCell.z),
-      }
-      const prefix = pathThrough(parent)
-      return prefix.loaded
-        ? { loaded: true, attenuation: prefix.attenuation, steps: required }
-        : prefix
-    },
-  }
+  return { loaded: true, attenuation, truncated: false }
 }
 
 const entityExposure = (
@@ -395,15 +350,17 @@ const entityExposure = (
   entity: ExplosionEntity,
   blocks: ExplosionBlockReader,
   maxSteps: number,
-): number => {
+): { readonly exposure: number; readonly truncated: boolean } => {
   // Feet, torso, and head prevent a one-cell ledge from acting like a full-height wall.
   const heights = [0.1, 0.9, 1.7]
   let visible = 0
+  let truncated = false
   for (const height of heights) {
-    const result = trace(center, positionOf(entity.feetPosition.x, entity.feetPosition.y + height, entity.feetPosition.z), undefined, blocks, maxSteps)
+    const result = trace(center, positionOf(entity.feetPosition.x, entity.feetPosition.y + height, entity.feetPosition.z), blocks, maxSteps)
+    truncated ||= result.truncated
     if (result.loaded && result.attenuation < 1) visible += 1
   }
-  return visible / heights.length
+  return { exposure: visible / heights.length, truncated }
 }
 
 /** Build a deterministic, bounded explosion without mutating either owner. */
@@ -420,48 +377,60 @@ const planDestroyedBlocks = (
   seed: number,
   limits: ExplosionLimits,
 ): DestroyedBlockPlan => {
-  const destroyedBlocks: ExplosionBlockPosition[] = []
-  let visitedBlocks = 0
+  const destroyed = new Map<string, ExplosionBlockPosition>()
+  const visited = new Set<string>()
   let truncated = false
+  let rayIndex = 0
 
-  const minimumX = Math.floor(center.x - radius)
-  const maximumX = Math.floor(center.x + radius)
-  const minimumY = Math.floor(center.y - radius)
-  const maximumY = Math.floor(center.y + radius)
-  const minimumZ = Math.floor(center.z - radius)
-  const maximumZ = Math.floor(center.z + radius)
-  const sharedTrace = radius > MAX_DIRECT_TRACE_RADIUS
-    ? radialTrace(center, request.blocks, limits.maxRaySteps)
-    : undefined
-  const readBlock = sharedTrace?.readBlock ?? request.blocks
-
-  outer: for (let y = minimumY; y <= maximumY && !truncated; y += 1) {
-    for (let z = minimumZ; z <= maximumZ && !truncated; z += 1) {
-      for (let x = minimumX; x <= maximumX && !truncated; x += 1) {
-        const target = { x, y, z }
-        const distance = Math.hypot(x + 0.5 - center.x, y + 0.5 - center.y, z + 0.5 - center.z)
-        if (distance > radius) continue
-        if (visitedBlocks >= limits.maxVisitedBlocks) {
-          truncated = true
-          break outer
+  outer: for (let x = 0; x < 16; x += 1) {
+    for (let y = 0; y < 16; y += 1) {
+      for (let z = 0; z < 16; z += 1) {
+        if (x !== 0 && x !== 15 && y !== 0 && y !== 15 && z !== 0 && z !== 15) continue
+        const dx = x / 15 * 2 - 1
+        const dy = y / 15 * 2 - 1
+        const dz = z / 15 * 2 - 1
+        const length = Math.hypot(dx, dy, dz)
+        const stepX = dx / length * 0.3
+        const stepY = dy / length * 0.3
+        const stepZ = dz / length * 0.3
+        let strength = radius * (0.7 + hashUnit(seed, rayIndex, 0, 0) * 0.6)
+        rayIndex += 1
+        let px: number = center.x
+        let py: number = center.y
+        let pz: number = center.z
+        let steps = 0
+        while (strength > 0) {
+          if (steps >= limits.maxRaySteps) {
+            truncated = true
+            break
+          }
+          const cell = { x: Math.floor(px), y: Math.floor(py), z: Math.floor(pz) }
+          const key = keyOf(cell)
+          if (!visited.has(key)) {
+            if (visited.size >= limits.maxVisitedBlocks) {
+              truncated = true
+              break outer
+            }
+            visited.add(key)
+          }
+          const block = request.blocks(cell)
+          if (block === undefined) break
+          if (block.kind === 'block') {
+            strength -= (block.resistance + 0.3) * 0.3
+            if (strength > 0 && block.destructible) destroyed.set(key, cell)
+          }
+          px += stepX
+          py += stepY
+          pz += stepZ
+          strength -= 0.22500001
+          steps += 1
         }
-        visitedBlocks += 1
-        const block = readBlock(target)
-        if (block === undefined || !block.destructible) continue
-        const ray = sharedTrace === undefined
-          ? trace(center, positionOf(x + 0.5, y + 0.5, z + 0.5), keyOf(target), request.blocks, limits.maxRaySteps)
-          : sharedTrace.attenuationTo(target, distance)
-        if (!ray.loaded) {
-          if (ray.steps >= limits.maxRaySteps) truncated = true
-          continue
-        }
-        const blast = radius * (0.7 + hashUnit(seed, x, y, z) * 0.6) - distance - ray.attenuation
-        if (blast > block.resistance) destroyedBlocks.push(target)
       }
     }
   }
 
-  return { destroyedBlocks, visitedBlocks, truncated }
+  const destroyedBlocks = [...destroyed.values()].sort((a, b) => a.y - b.y || a.z - b.z || a.x - b.x)
+  return { destroyedBlocks, visitedBlocks: visited.size, truncated }
 }
 
 export const planExplosion = (
@@ -476,7 +445,7 @@ export const planExplosion = (
   const limitsResult = normaliseLimits(request.limits)
   if (Result.isFailure(limitsResult)) return Result.fail(limitsResult.failure)
   const limits = limitsResult.success
-  const blocks = checkedBlockReader(request.blocks)
+  const blocks = checkedBlockReader(request.blocks, limits.maxVisitedBlocks)
   const blockPlan = planDestroyedBlocks({ ...request, blocks: blocks.read }, center, radius, seed, limits)
   const blockFailure = blocks.failure()
   if (blockFailure !== undefined) return Result.fail(blockFailure)
@@ -499,7 +468,9 @@ export const planExplosion = (
       return Result.fail(validationFailure(`entities[${index}].feetPosition`, 'distance from center must be finite'))
     }
     if (radius > 0 && distance <= radius) {
-      const exposure = entityExposure(center, entity, blocks.read, limits.maxRaySteps)
+      const exposureResult = entityExposure(center, entity, blocks.read, limits.maxRaySteps)
+      const exposure = exposureResult.exposure
+      truncated ||= exposureResult.truncated
       const exposureFailure = blocks.failure()
       if (exposureFailure !== undefined) return Result.fail(exposureFailure)
       if (exposure > 0) {
@@ -543,9 +514,9 @@ export const planExplosion = (
     seed,
     destroyedBlocks: blockPlan.destroyedBlocks,
     entityEffects,
-    visitedBlocks: blockPlan.visitedBlocks,
+    visitedBlocks: blocks.visitedBlocks(),
     limits,
-    truncated,
+    truncated: truncated || blocks.truncated(),
   })
 }
 

@@ -54,6 +54,8 @@ import * as PublicTesting from '../src/testing/index.js'
 import type * as PublicTestingTypes from '../src/testing/index.js'
 
 type IntegratedPublicTypeSurface = readonly [
+  PublicApiTypes.ExplosionPower,
+  PublicApiTypes.ExplosionBlockReach,
   PublicApiTypes.CameraPoseError,
   PublicApiTypes.CameraOrientation,
   PublicApiTypes.SimPhysicsConfigError,
@@ -534,6 +536,8 @@ const integratedPublicRuntimeExports = [
   'ExperienceDelta',
   'ExperienceLevel',
   'ExperienceProgress',
+  'ExplosionBlockReach',
+  'ExplosionPower',
   'FoodSaturation',
   'FoodTimerSecs',
   'HealthAmount',
@@ -644,7 +648,7 @@ it.effect('matches fixed-step integer-unit outputs for the original main inputs'
   }),
 )
 
-it.effect('matches explosion outputs recorded from the pre-migration main revision', () =>
+it.effect('matches vanilla block rays and pre-migration entity effects', () =>
   Effect.sync(() => {
     for (const row of explosionMainParityCases) {
       const result = planExplosion({
@@ -657,7 +661,7 @@ it.effect('matches explosion outputs recorded from the pre-migration main revisi
         seed: row.input.seed,
         blocks: ({ x, y, z }) => {
           if (row.input.blockWorld === 'all-destructible') {
-            return { resistance: 0, destructible: true }
+            return { kind: 'block', resistance: 0, destructible: true }
           }
           if (
             row.input.blockWorld === 'single-target' &&
@@ -666,9 +670,9 @@ it.effect('matches explosion outputs recorded from the pre-migration main revisi
             row.input.targetBlock.y === y &&
             row.input.targetBlock.z === z
           ) {
-            return { resistance: 0, destructible: true }
+            return { kind: 'block', resistance: 0, destructible: true }
           }
-          return { resistance: 0, destructible: false }
+          return { kind: 'air' }
         },
         entities: row.input.entities.map((entity) => ({
           id: EntityId(entity.id),

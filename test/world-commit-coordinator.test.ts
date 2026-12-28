@@ -594,7 +594,7 @@ describe('WorldCommitCoordinator', () => {
     }),
   )
 
-  it.effect('defaults omitted block state and persists explicit state through chunk format v3', () =>
+  it.effect('defaults omitted block state and persists explicit state through chunk format v4', () =>
     Effect.gen(function* () {
       const storage = yield* makeInMemoryStorage
       const storageLayer = Layer.succeed(StoragePort, storage)
@@ -670,8 +670,8 @@ describe('WorldCommitCoordinator', () => {
       const saveKey = chunkSaveKey({ worldId: persistentWorldId, dimension: transactionDimension }, coord)
       const envelope = yield* storage.get(saveKey)
       expect(Option.isSome(envelope)).toBe(true)
-      if (Option.isSome(envelope)) expect(envelope.value.version).toBe(3)
-      expect(CHUNK_FORMAT.version).toBe(3)
+      if (Option.isSome(envelope)) expect(envelope.value.version).toBe(4)
+      expect(CHUNK_FORMAT.version).toBe(4)
 
       const savedChunk = yield* loadFrom(CHUNK_FORMAT, saveKey).pipe(Effect.provide(storageLayer))
       expect(Option.isSome(savedChunk)).toBe(true)

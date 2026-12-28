@@ -48,7 +48,7 @@ const planExplosion = (request: ExplosionRequest) => {
   return result.success
 }
 
-const blocks: ExplosionBlockReader = () => ({ resistance: 0, destructible: true })
+const blocks: ExplosionBlockReader = () => ({ kind: 'block', resistance: 0, destructible: true })
 
 const oneMinuteLoad = loadavg()[0] ?? Number.POSITIVE_INFINITY
 if (oneMinuteLoad >= 10) {

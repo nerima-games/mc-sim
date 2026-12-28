@@ -392,7 +392,7 @@ it('explosion, primed-TNT, and projectile APIs handle hostile inputs without thr
         center: { x: value.x, y: value.y, z: value.z },
         radius: value.radius,
         seed: value.seed,
-        blocks: () => ({ resistance: 0, destructible: false }),
+        blocks: () => ({ kind: 'air' }),
         entities: [],
       }
       assertResultContract(

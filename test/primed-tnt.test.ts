@@ -17,7 +17,7 @@ const primeTnt = (fuseSecs = 4) => unwrap(primeTntResult(fuseSecs))
 const planPrimedTnt = (input: Parameters<typeof planPrimedTntResult>[0]) =>
   unwrap(planPrimedTntResult(input))
 
-const air = () => ({ resistance: 0, destructible: false })
+const air = () => ({ kind: 'air' as const })
 const position = (x: number, y: number, z: number) =>
   coordinatePosition(PositionAxis(x), PositionAxis(y), PositionAxis(z))
 const request = (state = primeTnt(4), deltaTimeSecs = 4) => ({
@@ -68,7 +68,7 @@ describe('primed TNT', () => {
       blocks: ({ x, y, z }) => {
         if (x === 1 && y === 0 && z === 0) return undefined
         return x === 2 && y === 0 && z === 0
-          ? { resistance: 0, destructible: true }
+          ? { kind: 'block', resistance: 0, destructible: true }
           : air()
       },
     })
