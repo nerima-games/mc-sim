@@ -66,7 +66,7 @@ export type EnchantmentTableBookshelfCount = number & Brand.Brand<'EnchantmentTa
 
 export type EnchantmentTableOffer = Readonly<{
   readonly levelCost: number
-  readonly selectionPower: number
+  readonly selectionPower: EnchantmentPower
   readonly lapisCost: 1 | 2 | 3
   readonly enchantments: ReadonlyArray<AnvilEnchantment>
 }>
