@@ -46,6 +46,19 @@ const unwrap = (value: ReturnType<typeof countEnchantmentTableBookshelves>): num
 }
 
 describe('enchantment table bookshelf power', () => {
+  it('counts shelves at the previously omitted ring positions', () => {
+    for (const [x, z] of [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]]) {
+      for (const y of [0, 1]) {
+        expect(unwrap(countEnchantmentTableBookshelves({
+          tablePosition: positionAt(0, 0, 0),
+          blockPowerAt: (position) => position.x === x && position.y === y && position.z === z
+            ? { _tag: 'Block', bookshelfPower: 1 }
+            : { _tag: 'Air' },
+        }))).toBe(1)
+      }
+    }
+  })
+
   it('clamps the 15 and 16 bookshelf boundaries', () => {
     const openPassages = Array.from({ length: 16 }, () => true)
     const fifteenShelves = Array.from({ length: 16 }, (_, index) => index < 15)
