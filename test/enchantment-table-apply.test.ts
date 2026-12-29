@@ -105,6 +105,7 @@ const request = (levelCost = 30) => Schema.decodeUnknownSync(EnchantmentTableApp
   tableSlot: 0,
   offer: {
     levelCost,
+    selectionPower: levelCost,
     lapisCost: 1,
     enchantments: [{ id: 'sharpness', level: 3 }],
   },
@@ -146,7 +147,7 @@ describe('EnchantmentTableService plan-first apply', () => {
       const base = request()
       const thorns = Schema.decodeUnknownSync(EnchantmentTableApplyRequestSchema)({
         ...base,
-        offer: { levelCost: 30, lapisCost: 1, enchantments: [{ id: 'thorns', level: 1 }] },
+        offer: { levelCost: 30, selectionPower: 30, lapisCost: 1, enchantments: [{ id: 'thorns', level: 1 }] },
       })
       const result = yield* Effect.result(service.planApply({
         world: player.world,
@@ -166,7 +167,7 @@ describe('EnchantmentTableService plan-first apply', () => {
         const base = request()
         const mending = Schema.decodeUnknownSync(EnchantmentTableApplyRequestSchema)({
           ...base,
-          offer: { levelCost: 30, lapisCost: 1, enchantments: [{ id: 'mending', level: 1 }] },
+        offer: { levelCost: 30, selectionPower: 30, lapisCost: 1, enchantments: [{ id: 'mending', level: 1 }] },
         })
         const result = yield* Effect.result(service.apply(mending))
 
@@ -519,7 +520,7 @@ describe('EnchantmentTableService plan-first apply', () => {
   )
 
   it('requires every offer, request, snapshot, and slot schema field', () => {
-    const offer = { levelCost: 30, lapisCost: 1, enchantments: [{ id: 'sharpness', level: 3 }] }
+    const offer = { levelCost: 30, selectionPower: 30, lapisCost: 1, enchantments: [{ id: 'sharpness', level: 3 }] }
     const applyRequest = {
       playerStorageOwnerId: playerOwnerId,
       vitalsOwnerId,

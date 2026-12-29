@@ -240,6 +240,33 @@ describe('enchantment table level calculation', () => {
 })
 
 describe('enchantment table offers', () => {
+  it('exposes the modified selection power separately from the base cost', () => {
+    const offer = generateEnchantmentTableOffers({ item: ENCHANTMENT_TABLE_BOOK, bookshelfCount: 0, random: maxRandom() })[2]
+    expect(offer).toMatchObject({ levelCost: 8, selectionPower: 9 })
+  })
+
+  it('keeps the third offer cost within the bookshelf level bounds across seeds', () => {
+    for (let seed = 1; seed <= 500; seed += 1) {
+      for (const bookshelfCount of [0, 15]) {
+        let state = seed
+        const next = () => {
+          state = (state * 48271) % 2147483647
+          return state / 2147483647
+        }
+        const offer = generateEnchantmentTableOffers({
+          item: ENCHANTMENT_TABLE_BOOK,
+          bookshelfCount,
+          random: { nextInt: (bound) => Math.floor(next() * bound), nextFloat: next },
+        })[2]
+        expect(offer).toBeDefined()
+        if (offer !== undefined) {
+          if (bookshelfCount === 0) expect(offer.levelCost).toBeLessThanOrEqual(8)
+          else expect(offer.levelCost).toBe(30)
+        }
+      }
+    }
+  })
+
   it('returns empty slots for unchantable inputs and maps book output', () => {
     expect(generateEnchantmentTableOffers({ item: 'dirt', bookshelfCount: 0, random: zeroRandom() }))
       .toStrictEqual([undefined, undefined, undefined])
