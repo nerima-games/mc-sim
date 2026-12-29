@@ -1,5 +1,16 @@
 # @nerima-games/mc-sim
 
+## 0.25.0
+
+### Minor Changes
+
+- Count all bookshelf positions in the two-block ring around enchanting tables.
+  Return the base level cost and modified selection power separately for enchanting offers.
+
+### Patch Changes
+
+- Fix explosion entity exposure through unobstructed air.
+
 ## 0.24.0
 
 ### Minor Changes
