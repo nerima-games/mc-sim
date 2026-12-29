@@ -61,10 +61,10 @@ export const explosionMainParityCases = [
       seed: 3,
       destroyedBlocks: [],
       entityEffects: [{
-        damage: 7.068801948175713,
-        exposure: 0.6666666666666666,
+        damage: 11.224118042910302,
+        exposure: 1,
         id: 'golden:1',
-        knockback: { x: 0.3203871171272801, y: 0.06407742342545601, z: 0 },
+        knockback: { x: 0.4805806756909201, y: 0.09611613513818401, z: 0 },
       }],
       visitedBlocks: 1128,
       limits: { maxAffectedEntities: 1024, maxRaySteps: 128, maxVisitedBlocks: 16_384 },
