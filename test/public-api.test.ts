@@ -648,7 +648,7 @@ it.effect('matches fixed-step integer-unit outputs for the original main inputs'
   }),
 )
 
-it.effect('matches vanilla block rays and pre-migration entity effects', () =>
+it.effect('matches vanilla block rays and entity exposure fixtures', () =>
   Effect.sync(() => {
     for (const row of explosionMainParityCases) {
       const result = planExplosion({
