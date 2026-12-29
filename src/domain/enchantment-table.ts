@@ -192,12 +192,12 @@ export const countEnchantmentTableBookshelves = (
   }
 
   let bookshelfCount = 0
-  for (const dx of [-2, 0, 2]) {
-    for (const dz of [-2, 0, 2]) {
-      if (dx === 0 && dz === 0) continue
+  for (const dx of [-2, -1, 0, 1, 2]) {
+    for (const dz of [-2, -1, 0, 1, 2]) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== 2) continue
 
-      const gapX = x + dx / 2
-      const gapZ = z + dz / 2
+      const gapX = x + Math.trunc(dx / 2)
+      const gapZ = z + Math.trunc(dz / 2)
       for (const shelfY of [y, y + 1]) {
         const gap = powerAt(gapX, shelfY, gapZ)
         if (Result.isFailure(gap)) return Result.fail(gap.failure)

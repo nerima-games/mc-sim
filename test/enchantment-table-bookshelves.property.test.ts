@@ -8,9 +8,15 @@ import {
 } from '../src/domain/enchantment-table.js'
 
 const ringOffsets = [
-  [-2, -2], [-2, 0], [-2, 2],
+  [-2, -2], [-2, -1], [-2, 0], [-2, 1], [-2, 2],
+  [-1, -2], [-1, 2],
   [0, -2], [0, 2],
-  [2, -2], [2, 0], [2, 2],
+  [1, -2], [1, 2],
+  [2, -2], [2, -1], [2, 0], [2, 1], [2, 2],
+] as const
+
+const gapOffsets = [
+  [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1],
 ] as const
 
 const keyOf = ({ x, y, z }: Readonly<{ x: number; y: number; z: number }>): string => `${x},${y},${z}`
@@ -19,15 +25,15 @@ const positionAt = (x: number, y: number, z: number) =>
 
 const blockPowerAtFor = (shelves: readonly boolean[], openPassages: readonly boolean[]) => {
   const blocks = new Map<string, EnchantmentTableBlockPower>()
-  ringOffsets.forEach(([dx, dz], index) => {
-    const gapX = dx / 2
-    const gapZ = dz / 2
+  gapOffsets.forEach(([gapX, gapZ], index) => {
     for (const gapY of [0, 1]) {
       const passageIndex = index * 2 + gapY
       blocks.set(keyOf({ x: gapX, y: gapY, z: gapZ }), openPassages[passageIndex]
         ? { _tag: 'Air' }
         : { _tag: 'Block', bookshelfPower: 0 })
     }
+  })
+  ringOffsets.forEach(([dx, dz], index) => {
     for (const shelfY of [0, 1]) {
       const shelfIndex = index * 2 + shelfY
       if (shelves[shelfIndex]) {
@@ -61,8 +67,8 @@ describe('enchantment table bookshelf power', () => {
 
   it('clamps the 15 and 16 bookshelf boundaries', () => {
     const openPassages = Array.from({ length: 16 }, () => true)
-    const fifteenShelves = Array.from({ length: 16 }, (_, index) => index < 15)
-    const sixteenShelves = Array.from({ length: 16 }, () => true)
+    const fifteenShelves = Array.from({ length: 32 }, (_, index) => index < 15)
+    const sixteenShelves = Array.from({ length: 32 }, (_, index) => index < 16)
 
     expect(unwrap(countEnchantmentTableBookshelves({
       tablePosition: positionAt(0, 0, 0),
@@ -72,17 +78,34 @@ describe('enchantment table bookshelf power', () => {
       tablePosition: positionAt(0, 0, 0),
       blockPowerAt: blockPowerAtFor(sixteenShelves, openPassages),
     }))).toBe(15)
+    expect(unwrap(countEnchantmentTableBookshelves({
+      tablePosition: positionAt(0, 0, 0),
+      blockPowerAt: blockPowerAtFor(Array.from({ length: 32 }, () => true), openPassages),
+    }))).toBe(15)
+  })
+
+  it('blocks every shelf sharing an obstructed passage at that height', () => {
+    const shelves = Array.from({ length: 32 }, (_, index) => [0, 2, 10, 1].includes(index))
+    const openPassages = Array.from({ length: 16 }, (_, index) => index !== 0)
+    expect(unwrap(countEnchantmentTableBookshelves({
+      tablePosition: positionAt(0, 0, 0),
+      blockPowerAt: blockPowerAtFor(shelves, openPassages),
+    }))).toBe(1)
   })
 
   it('counts generated layouts using an independent ring calculation', () => {
     const layout = fc.record({
-      shelves: fc.array(fc.boolean(), { minLength: 16, maxLength: 16 }),
+      shelves: fc.array(fc.boolean(), { minLength: 32, maxLength: 32 }),
       openPassages: fc.array(fc.boolean(), { minLength: 16, maxLength: 16 }),
     })
 
     fc.assert(fc.property(layout, ({ shelves, openPassages }) => {
-      const expected = Math.min(15, shelves.reduce((count, hasShelf, index) =>
-        count + Number(hasShelf && openPassages[index]), 0))
+      const expected = Math.min(15, ringOffsets.reduce((count, [dx, dz], index) => {
+        const gapIndex = gapOffsets.findIndex(([gapX, gapZ]) =>
+          gapX === Math.trunc(dx / 2) && gapZ === Math.trunc(dz / 2))
+        return count + [0, 1].reduce((sum, height) =>
+          sum + Number(shelves[index * 2 + height] && openPassages[gapIndex * 2 + height]), 0)
+      }, 0))
       const actual = countEnchantmentTableBookshelves({
         tablePosition: positionAt(0, 0, 0),
         blockPowerAt: blockPowerAtFor(shelves, openPassages),
@@ -94,7 +117,7 @@ describe('enchantment table bookshelf power', () => {
   })
 
   it('counts the lower bookshelf when only the upper passage is blocked', () => {
-    const shelves = Array.from({ length: 16 }, () => false)
+    const shelves = Array.from({ length: 32 }, () => false)
     shelves[0] = true
     const openPassages = Array.from({ length: 16 }, () => true)
     openPassages[1] = false
@@ -106,7 +129,7 @@ describe('enchantment table bookshelf power', () => {
   })
 
   it('counts the upper bookshelf when only the lower passage is blocked', () => {
-    const shelves = Array.from({ length: 16 }, () => false)
+    const shelves = Array.from({ length: 32 }, () => false)
     shelves[1] = true
     const openPassages = Array.from({ length: 16 }, () => true)
     openPassages[0] = false
@@ -118,7 +141,7 @@ describe('enchantment table bookshelf power', () => {
   })
 
   it('does not count shelves whose one-block air gap is obstructed', () => {
-    const shelves = Array.from({ length: 16 }, () => false)
+    const shelves = Array.from({ length: 32 }, () => false)
     shelves[0] = true
     const openPassages = Array.from({ length: 16 }, (_, index) => index !== 0)
 
@@ -171,7 +194,7 @@ describe('enchantment table bookshelf power', () => {
   })
 
   it('ignores air where a bookshelf block could be placed', () => {
-    const noShelves = Array.from({ length: 16 }, () => false)
+    const noShelves = Array.from({ length: 32 }, () => false)
     const openPassages = Array.from({ length: 16 }, () => true)
     const blockPowerAt = blockPowerAtFor(noShelves, openPassages)
 
