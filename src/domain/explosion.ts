@@ -340,7 +340,7 @@ const trace = (
     previousKey = key
     const block = blocks(cell)
     if (block === undefined) return { loaded: false, attenuation, truncated: false }
-    attenuation += block.kind === 'air' ? 0.3 : block.resistance + 0.3
+    if (block.kind === 'block') attenuation += block.resistance + 0.3
   }
   return { loaded: true, attenuation, truncated: false }
 }
