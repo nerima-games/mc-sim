@@ -66,6 +66,7 @@ const EnchantmentSchema: Schema.Codec<SupportedEnchantment, unknown> = Schema.de
 
 export const EnchantmentTableOfferSchema: Schema.Codec<SupportedEnchantmentTableOffer, unknown> = Schema.Struct({
   levelCost: PositiveIntegerSchema,
+  selectionPower: PositiveIntegerSchema,
   lapisCost: Schema.Literals([1, 2, 3]),
   enchantments: Schema.Array(EnchantmentSchema),
 })

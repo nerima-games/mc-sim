@@ -13,9 +13,14 @@ import { WorldCommitCoordinatorLayer } from '../src/application/world-commit-coo
 const world = Schema.decodeUnknownSync(WorldIdSchema)('enchantment-table-offers-test')
 const tablePosition = blockPosition(BlockAxis(0), BlockAxis(0), BlockAxis(0))
 const ringOffsets = [
-  [-2, -2], [-2, 0], [-2, 2],
+  [-2, -2], [-2, -1], [-2, 0], [-2, 1], [-2, 2],
+  [-1, -2], [-1, 2],
   [0, -2], [0, 2],
-  [2, -2], [2, 0], [2, 2],
+  [1, -2], [1, 2],
+  [2, -2], [2, -1], [2, 0], [2, 1], [2, 2],
+] as const
+const gapOffsets = [
+  [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1],
 ] as const
 const keyOf = ({ x, y, z }: Readonly<{ x: number; y: number; z: number }>): string => `${x},${y},${z}`
 
@@ -28,10 +33,14 @@ const blockIdAtFor = (
   const air = BlockId(0)
   const solid = BlockId(1)
   const bookshelf = BlockId(125)
+  gapOffsets.forEach(([dx, dz], index) => {
+    for (const dy of [0, 1]) {
+      blocks.set(keyOf({ x: center.x + dx, y: center.y + dy, z: center.z + dz }),
+        openGaps[index] ? air : solid)
+    }
+  })
   ringOffsets.forEach(([dx, dz], index) => {
     for (const dy of [0, 1]) {
-      blocks.set(keyOf({ x: center.x + dx / 2, y: center.y + dy, z: center.z + dz / 2 }),
-        openGaps[index] ? air : solid)
       blocks.set(keyOf({ x: center.x + dx, y: center.y + dy, z: center.z + dz }),
         shelves[index * 2 + dy] ? bookshelf : air)
     }
@@ -45,7 +54,7 @@ const bookshelfLayout = fc.record({
   x: fc.integer({ min: -32, max: 32 }),
   y: fc.integer({ min: -32, max: 32 }),
   z: fc.integer({ min: -32, max: 32 }),
-  shelves: fc.array(fc.boolean(), { minLength: 16, maxLength: 16 }),
+  shelves: fc.array(fc.boolean(), { minLength: 32, maxLength: 32 }),
   openGaps: fc.array(fc.boolean(), { minLength: 8, maxLength: 8 }),
 })
 
@@ -61,18 +70,20 @@ describe('EnchantmentTableService generated offers', () => {
       const withoutBookshelves = yield* service.generateOffers({
         item: 'book',
         tablePosition,
-        blockIdAt: blockIdAtFor(tablePosition, Array.from({ length: 16 }, () => false), ringOffsets.map(() => true)),
+        blockIdAt: blockIdAtFor(tablePosition, Array.from({ length: 32 }, () => false), gapOffsets.map(() => true)),
         random,
       })
       const withFifteenBookshelves = yield* service.generateOffers({
         item: 'book',
         tablePosition,
-        blockIdAt: blockIdAtFor(tablePosition, Array.from({ length: 16 }, (_, index) => index < 15), ringOffsets.map(() => true)),
+        blockIdAt: blockIdAtFor(tablePosition, Array.from({ length: 32 }, (_, index) => index < 15), gapOffsets.map(() => true)),
         random,
       })
 
       expect(withoutBookshelves.bookshelfCount).toBe(0)
       expect(withFifteenBookshelves.bookshelfCount).toBe(15)
+      expect(withoutBookshelves.offers[2]).toMatchObject({ levelCost: 1, selectionPower: 2 })
+      expect(withFifteenBookshelves.offers[2]).toMatchObject({ levelCost: 30, selectionPower: 30 })
       expect(withoutBookshelves.offers).not.toStrictEqual(withFifteenBookshelves.offers)
     }).pipe(Effect.provide(serviceLayer)),
   )
@@ -89,8 +100,12 @@ describe('EnchantmentTableService generated offers', () => {
             blockIdAt: blockIdAtFor(center, shelves, openGaps),
             random: { nextInt: () => 0, nextFloat: () => 0.5 },
           }))
-          const expected = Math.min(15, shelves.reduce((count, hasShelf, index) =>
-            count + Number(hasShelf) * Number(openGaps[Math.floor(index / 2)]), 0))
+          const expected = Math.min(15, ringOffsets.reduce((count, [dx, dz], index) => {
+            const gapIndex = gapOffsets.findIndex(([gapX, gapZ]) =>
+              gapX === Math.trunc(dx / 2) && gapZ === Math.trunc(dz / 2))
+            return count + [0, 1].reduce((sum, dy) =>
+              sum + Number(shelves[index * 2 + dy] && openGaps[gapIndex]), 0)
+          }, 0))
 
           expect(result.bookshelfCount).toBe(expected)
           expect(Result.isSuccess(

@@ -66,6 +66,7 @@ export type EnchantmentTableBookshelfCount = number & Brand.Brand<'EnchantmentTa
 
 export type EnchantmentTableOffer = Readonly<{
   readonly levelCost: number
+  readonly selectionPower: number
   readonly lapisCost: 1 | 2 | 3
   readonly enchantments: ReadonlyArray<AnvilEnchantment>
 }>
@@ -294,7 +295,8 @@ const offerAtSlot = (
   if (enchantments.success.length === 0) return Result.succeed(undefined)
 
   return Result.succeed({
-    levelCost: modifiedLevelCost,
+    levelCost: levelCost.success,
+    selectionPower: modifiedLevelCost,
     lapisCost: lapisCostAtSlot(slot),
     enchantments: enchantments.success,
   })
