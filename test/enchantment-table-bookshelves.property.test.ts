@@ -52,6 +52,16 @@ const unwrap = (value: ReturnType<typeof countEnchantmentTableBookshelves>): num
 }
 
 describe('enchantment table bookshelf power', () => {
+  it('ignores bookshelves below and two blocks above the table', () => {
+    const actual = countEnchantmentTableBookshelves({
+      tablePosition: positionAt(0, 0, 0),
+      blockPowerAt: ({ x, y, z }) => x === 2 && z === 0 && (y === -1 || y === 2)
+        ? { _tag: 'Block', bookshelfPower: 1 }
+        : { _tag: 'Air' },
+    })
+    expect(unwrap(actual)).toBe(0)
+  })
+
   it('counts shelves at the previously omitted ring positions', () => {
     for (const [x, z] of [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]]) {
       for (const y of [0, 1]) {
