@@ -85,12 +85,18 @@ describe('enchantment table bookshelf power', () => {
   })
 
   it('blocks every shelf sharing an obstructed passage at that height', () => {
-    const shelves = Array.from({ length: 32 }, (_, index) => [0, 2, 10, 1].includes(index))
-    const openPassages = Array.from({ length: 16 }, (_, index) => index !== 0)
-    expect(unwrap(countEnchantmentTableBookshelves({
+    const shelfPositions = new Set(['-2,0,-1', '-2,0,0', '-2,0,1', '-2,1,-1'])
+    const count = (blocked: boolean) => countEnchantmentTableBookshelves({
       tablePosition: positionAt(0, 0, 0),
-      blockPowerAt: blockPowerAtFor(shelves, openPassages),
-    }))).toBe(1)
+      blockPowerAt: (position) => {
+        if (blocked && keyOf(position) === '-1,0,0') return { _tag: 'Block', bookshelfPower: 0 }
+        return shelfPositions.has(keyOf(position))
+          ? { _tag: 'Block', bookshelfPower: 1 }
+          : { _tag: 'Air' }
+      },
+    })
+    expect(unwrap(count(false))).toBe(4)
+    expect(unwrap(count(true))).toBe(1)
   })
 
   it('counts generated layouts using an independent ring calculation', () => {
