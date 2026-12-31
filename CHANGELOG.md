@@ -1,5 +1,11 @@
 # @nerima-games/mc-sim
 
+## 0.26.0
+
+### Minor Changes
+
+- Expose a player movement prediction based on the simulation's movement step.
+
 ## 0.25.0
 
 ### Minor Changes
