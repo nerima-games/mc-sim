@@ -160,6 +160,8 @@ describe('player movement prediction', () => {
     expect(predictPlayerMovement({ ...request, physicsEnabled: false })).toStrictEqual({ kind: 'unavailable', reason: 'physics-disabled' })
     expect(predictPlayerMovement({ ...request, config: AirPhysicsConfig }).kind).toBe('predicted')
     expect(predictPlayerMovement({ ...request, isKnownCell: () => false })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, isKnownCell: () => 'unknown' }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
     expect(predictPlayerMovement({ ...request, isKnownCell: () => false, movement: { forward: Number.NaN, strafe: 0 } }))
       .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
     expect(predictPlayerMovement({ ...request,
@@ -224,6 +226,11 @@ describe('player movement prediction', () => {
       const frozenFloor: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
         environment: Object.freeze({ ...stepBase.resolve.environment }),
       } }
+      const receiverSensitive: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
+        blockShapeAt: function (this: unknown, x, y) {
+          return this === undefined && (y === -1 || (x === 1 && y === 0)) ? FULL_BLOCK_SHAPE : null
+        },
+      } }
       const step: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
         stepHeight: BlockLength(0.6),
         blockShapeAt: (x, y) => x === 1 && y === 0 ? SLAB_SHAPE : y === -1 ? FULL_BLOCK_SHAPE : null,
@@ -232,6 +239,7 @@ describe('player movement prediction', () => {
         { config: stepBase, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
         { config: { ...stepBase, resolve: { ...stepBase.resolve, stepHeight: BlockLength(0.6) } }, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
         { config: frozenFloor, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: receiverSensitive, start: position(0.65, 0, 0.5), motion: velocity(2, 0, 0), grounded: true, input: { forward: 0, strafe: 1 } },
         { config: ladder, start: position(0.5, 3, 0.5), motion: velocity(0, 0, 0), grounded: false, input: { forward: 1, strafe: 0 } },
         { config: step, start: position(0.85, 0, 0), motion: velocity(0, 0, 0), grounded: true, input: { forward: 0, strafe: 1 } },
         { config: diagonal, start: position(0.65, 0, 0.65), motion: velocity(2, 0, 2), grounded: true, input: { forward: 1, strafe: 1 } },

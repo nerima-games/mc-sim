@@ -504,7 +504,11 @@ const calculatePlayerMovementStep = (request: PlayerMovementStep) => Result.flat
   (prepared) => finishPlayerMovementStep(prepared, request.feetItem),
 )
 
-/** The terrain callbacks and known-cell answers must describe one fixed world snapshot for the whole call. */
+/**
+ * Terrain callbacks and known-cell answers describe one fixed world snapshot for the whole call.
+ * A known-cell answer is true only when every terrain callback at that coordinate can be
+ * evaluated entirely from known data, including any cells the callback reads internally.
+ */
 export type PlayerMovementPredictionRequest = Omit<PlayerMovementStep, 'flight'> & Readonly<{
   readonly flight: CreativeFlightState
   readonly flightAllowed: boolean
@@ -564,7 +568,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
       terrainReadFailed = true
       return false
     }
-    return result.success
+    return result.success === true
   }
   const check = (args: ReadonlyArray<unknown>) => {
     const [x, y, z] = args
@@ -572,25 +576,33 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
       unknown = true
     }
   }
-  const watch = <T extends object>(value: T): T => new Proxy(value, {
-    get(target, key, receiver) {
-      const member: unknown = Reflect.get(target, key, receiver)
-      if (typeof member !== 'function') return member
-      return (...args: ReadonlyArray<unknown>) => {
-        check(args)
-        const attempted = Result.try({ try: (): unknown => Reflect.apply(member, target, args), catch: () => 'terrain-read-failed' })
-        if (Result.isFailure(attempted)) {
-          terrainReadFailed = true
-          if (key === 'blockAt' || key === 'blockPropertiesAt') return Result.succeed(null)
-          return key === 'bouncinessAt' ? 0 : null
+  const watch = <T extends object>(value: T): T => {
+    const proxy = new Proxy<T>(Object.create(null), {
+      ownKeys: () => Reflect.ownKeys(value),
+      getOwnPropertyDescriptor: (_target, key) => {
+        const descriptor = Reflect.getOwnPropertyDescriptor(value, key)
+        return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+      },
+      get(_target, key) {
+        const member: unknown = Reflect.get(value, key, value)
+        if (typeof member !== 'function') return member
+        return function (this: unknown, ...args: ReadonlyArray<unknown>) {
+          check(args)
+          const attempted = Result.try({ try: (): unknown => Reflect.apply(member, this === proxy ? value : this, args), catch: () => 'terrain-read-failed' })
+          if (Result.isFailure(attempted)) {
+            terrainReadFailed = true
+            if (key === 'blockAt' || key === 'blockPropertiesAt') return Result.succeed(null)
+            return key === 'bouncinessAt' ? 0 : null
+          }
+          const result = attempted.success
+          if (Result.isResult(result) && Result.isFailure(result)) terrainReadFailed = true
+          if (key === 'blockIdAt' && result === null) unknown = true
+          return result
         }
-        const result = attempted.success
-        if (Result.isResult(result) && Result.isFailure(result)) terrainReadFailed = true
-        if (key === 'blockIdAt' && result === null) unknown = true
-        return result
-      }
-    },
-  })
+      },
+    })
+    return proxy
+  }
   const attempt = Result.try({ try: (): PlayerMovementPrediction => {
     if (typeof request.resolvedPositionPending !== 'boolean' || typeof request.physicsEnabled !== 'boolean') {
       return { kind: 'unavailable', reason: 'invalid-input' }
@@ -618,14 +630,25 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
     if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
     const feetY = Result.getOrThrow(footOfCentre(resolvedBody.body.y, PLAYER_HALF_HEIGHT))
     const positionY = Result.getOrThrow(PositionAxis.result(feetY))
-    const maxStep = (integrated.vy <= 0 || resolvedBody.body.vy <= 0)
+    const flatCandidate = !flight.enabled && !request.sneak && request.grounded && resolvedBody.isGrounded
+      && integrated.y <= priorBody.y && resolvedBody.body.y === priorBody.y
+      && Math.abs(integrated.x - priorBody.x) < 2 * PLAYER_HALF_WIDTH
+      && Math.abs(integrated.z - priorBody.z) < 2 * PLAYER_HALF_WIDTH
+      && Math.abs(integrated.y - priorBody.y) < 2 * PLAYER_HALF_HEIGHT
+    const withoutStep = flatCandidate ? stepBody(body, request.deltaTime, { ...resolveOptions, stepHeight: BlockLength(0) }) : undefined
+    if (terrainReadFailed) return { kind: 'unavailable', reason: 'terrain-read-failed' }
+    if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
+    const flatSupport = withoutStep !== undefined && Result.isSuccess(withoutStep) && !withoutStep.success.horizontalCollision
+      && withoutStep.success.body.x === resolvedBody.body.x && withoutStep.success.body.y === resolvedBody.body.y
+      && withoutStep.success.body.z === resolvedBody.body.z
+    const maxStep = !flatSupport && (integrated.vy <= 0 || resolvedBody.body.vy <= 0)
       && (integrated.x !== priorBody.x || integrated.z !== priorBody.z)
       ? Number(resolve.stepHeight ?? 0)
       : 0
     const centreRange = {
       minX: Math.min(priorBody.x, integrated.x, resolvedBody.body.x),
       maxX: Math.max(priorBody.x, integrated.x, resolvedBody.body.x),
-      minY: Math.min(priorBody.y, integrated.y, resolvedBody.body.y - maxStep),
+      minY: flatSupport ? priorBody.y : Math.min(priorBody.y, integrated.y, resolvedBody.body.y - maxStep),
       maxY: Math.max(priorBody.y, integrated.y, resolvedBody.body.y) + maxStep,
       minZ: Math.min(priorBody.z, integrated.z, resolvedBody.body.z),
       maxZ: Math.max(priorBody.z, integrated.z, resolvedBody.body.z),
