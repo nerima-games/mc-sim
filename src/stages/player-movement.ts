@@ -559,12 +559,12 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
   let unknown = false
   let terrainReadFailed = false
   const isKnown = (x: number, y: number, z: number): boolean => {
-    try {
-      return request.isKnownCell(x, y, z)
-    } catch (error) {
+    const result = Result.try({ try: () => request.isKnownCell(x, y, z), catch: () => 'terrain-read-failed' })
+    if (Result.isFailure(result)) {
       terrainReadFailed = true
-      throw error
+      return false
     }
+    return result.success
   }
   const check = (args: ReadonlyArray<unknown>) => {
     const [x, y, z] = args
@@ -578,19 +578,20 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
       if (typeof member !== 'function') return member
       return (...args: ReadonlyArray<unknown>) => {
         check(args)
-        let result: unknown
-        try {
-          result = Reflect.apply(member, target, args)
-        } catch (error) {
+        const attempted = Result.try({ try: (): unknown => Reflect.apply(member, target, args), catch: () => 'terrain-read-failed' })
+        if (Result.isFailure(attempted)) {
           terrainReadFailed = true
-          throw error
+          if (key === 'blockAt' || key === 'blockPropertiesAt') return Result.succeed(null)
+          return key === 'bouncinessAt' ? 0 : null
         }
+        const result = attempted.success
+        if (Result.isResult(result) && Result.isFailure(result)) terrainReadFailed = true
         if (key === 'blockIdAt' && result === null) unknown = true
         return result
       }
     },
   })
-  try {
+  const attempt = Result.try({ try: (): PlayerMovementPrediction => {
     if (typeof request.resolvedPositionPending !== 'boolean' || typeof request.physicsEnabled !== 'boolean') {
       return { kind: 'unavailable', reason: 'invalid-input' }
     }
@@ -613,6 +614,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
         onClimbable, efficiency, deltaTime: request.deltaTime })
     })
     Result.getOrThrow(settlement)
+    if (terrainReadFailed) return { kind: 'unavailable', reason: 'terrain-read-failed' }
     if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
     const feetY = Result.getOrThrow(footOfCentre(resolvedBody.body.y, PLAYER_HALF_HEIGHT))
     const positionY = Result.getOrThrow(PositionAxis.result(feetY))
@@ -629,6 +631,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
       maxZ: Math.max(priorBody.z, integrated.z, resolvedBody.body.z),
     }
     const terrain = checkTerrainRange(centreRange, resolve, isKnown)
+    if (terrainReadFailed) return { kind: 'unavailable', reason: 'terrain-read-failed' }
     if (terrain !== 'known') return { kind: 'unavailable', reason: terrain }
     return {
       kind: 'predicted',
@@ -641,7 +644,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
         minZ: centreRange.minZ - PLAYER_HALF_WIDTH, maxZ: centreRange.maxZ + PLAYER_HALF_WIDTH,
       },
     }
-  } catch {
-    return { kind: 'unavailable', reason: unknown ? 'unknown-terrain' : terrainReadFailed ? 'terrain-read-failed' : 'invalid-input' }
-  }
+  }, catch: () => 'invalid-input' })
+  if (Result.isSuccess(attempt)) return attempt.success
+  return { kind: 'unavailable', reason: terrainReadFailed ? 'terrain-read-failed' : unknown ? 'unknown-terrain' : 'invalid-input' }
 }

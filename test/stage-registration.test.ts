@@ -146,10 +146,42 @@ describe('player movement prediction', () => {
     expect(predictPlayerMovement({ ...request, physicsEnabled: false })).toStrictEqual({ kind: 'unavailable', reason: 'physics-disabled' })
     expect(predictPlayerMovement({ ...request, config: AirPhysicsConfig }).kind).toBe('predicted')
     expect(predictPlayerMovement({ ...request, isKnownCell: () => false })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => y !== 3,
+    })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, physicsEnabled: undefined }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, resolvedPositionPending: undefined }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
     expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve, blockIdAt: () => null } } }))
       .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
     expect(predictPlayerMovement({ ...request, isKnownCell: () => { throw new Error('terrain read failed') } }))
       .toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      blockIdAt: () => { throw new Error('terrain read failed') },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      environment: { blockAt: () => { throw new Error('terrain read failed') } },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: {
+      halfWidth: PLAYER_HALF_WIDTH, halfHeight: PLAYER_HALF_HEIGHT,
+      environment: { blockAt: () => Result.succeed(null) },
+      blockPropertiesAt: () => { throw new Error('terrain read failed') },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => { if (y === 3) throw new Error('terrain read failed'); return true },
+    })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    const lookupFailure = Result.getOrThrow(Result.flip(BlockAxis.result(Number.NaN)))
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      environment: { blockAt: () => Result.fail(lookupFailure) },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, pose: { ...request.pose, feetPosition: position(0.5, 0.2, 0.5) },
+      velocity: velocity(0, -5, 0), config: { ...FloorPhysicsConfig, resolve: { ...FloorPhysicsConfig.resolve,
+        blockIdAt: () => 0, bouncinessAt: () => { throw new Error('terrain read failed') },
+      } },
+    })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
     expect(predictPlayerMovement({ ...request, config: { ...config, walkSpeed: Number.NaN } }))
       .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
     expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(5000) } } }))
