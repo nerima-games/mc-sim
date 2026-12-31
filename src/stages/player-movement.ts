@@ -509,10 +509,10 @@ export type PlayerMovementPredictionRequest = Omit<PlayerMovementStep, 'flight'>
   readonly flight: CreativeFlightState
   readonly flightAllowed: boolean
   readonly jumpTrigger: JumpTrigger
-  readonly accumulatedFallDistance: number
+  readonly accumulatedFallDistance: BlockLength
   readonly resolvedPositionPending: boolean
   readonly physicsEnabled: boolean
-  readonly isKnownCell: (x: number, y: number, z: number) => boolean
+  readonly isKnownCell: (x: BlockAxis, y: BlockAxis, z: BlockAxis) => boolean
 }>
 
 type MovementRange = Readonly<{ minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }>
@@ -559,7 +559,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
   let unknown = false
   let terrainReadFailed = false
   const isKnown = (x: number, y: number, z: number): boolean => {
-    const result = Result.try({ try: () => request.isKnownCell(x, y, z), catch: () => 'terrain-read-failed' })
+    const result = Result.try({ try: () => request.isKnownCell(BlockAxis(x), BlockAxis(y), BlockAxis(z)), catch: () => 'terrain-read-failed' })
     if (Result.isFailure(result)) {
       terrainReadFailed = true
       return false

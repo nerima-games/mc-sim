@@ -140,7 +140,7 @@ describe('player movement prediction', () => {
       velocity: velocity(0, 0, 0), grounded: false, movement: { forward: 1, strafe: 0 },
       jump: false, sneak: false, flight: { enabled: false }, flightAllowed: false,
       jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null, config, deltaTime: DeltaTimeSecs(0.05),
-      accumulatedFallDistance: 0, resolvedPositionPending: false, physicsEnabled: true, isKnownCell: () => true,
+      accumulatedFallDistance: BlockLength(0), resolvedPositionPending: false, physicsEnabled: true, isKnownCell: () => true,
     }
     expect(predictPlayerMovement({ ...request, resolvedPositionPending: true })).toStrictEqual({ kind: 'unavailable', reason: 'override' })
     expect(predictPlayerMovement({ ...request, physicsEnabled: false })).toStrictEqual({ kind: 'unavailable', reason: 'physics-disabled' })
@@ -227,7 +227,7 @@ describe('player movement prediction', () => {
           movement: scenario.input, jump: false, sneak: false, flight: { enabled: false },
           flightAllowed: false, jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null,
           config: scenario.config, deltaTime: DeltaTimeSecs(0.05), resolvedPositionPending: false,
-          accumulatedFallDistance: 0, physicsEnabled: true, isKnownCell: () => true,
+          accumulatedFallDistance: BlockLength(0), physicsEnabled: true, isKnownCell: () => true,
         })
         expect(result.kind).toBe('predicted')
         if (result.kind !== 'predicted') continue
@@ -261,7 +261,7 @@ describe('player movement prediction', () => {
         movement: { forward: 0, strafe: 0 }, jump: true, sneak: false,
         flight: { enabled: false }, flightAllowed: true, jumpTrigger: trigger, feetItem: null,
         config, deltaTime: DeltaTimeSecs(0.05), resolvedPositionPending: false,
-        accumulatedFallDistance: 0, physicsEnabled: true, isKnownCell: () => true,
+        accumulatedFallDistance: BlockLength(0), physicsEnabled: true, isKnownCell: () => true,
       })
       expect(result.kind).toBe('predicted')
       expect(yield* Ref.get(state.jumpTrigger)).toStrictEqual(trigger)
