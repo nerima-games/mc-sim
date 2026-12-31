@@ -68,6 +68,7 @@ import {
   type SimPhysicsConfigError,
 } from '../src/stages/registration'
 import * as PublicApi from '../src/index'
+import { INITIAL_JUMP_TRIGGER, predictPlayerMovement } from '../src/stages/player-movement'
 import type {
   LandingImpact as PublicLandingImpact,
   MovementIntent as PublicMovementIntent,
@@ -130,6 +131,190 @@ const makePhysicsConfig = (
 
 const AirPhysicsConfig = makePhysicsConfig(() => false)
 const FloorPhysicsConfig = makePhysicsConfig((_bx, by) => by === -1)
+
+describe('player movement prediction', () => {
+  it('accepts a frozen terrain snapshot', () => {
+    const config: SimPhysicsConfig = { ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve,
+      environment: Object.freeze({ ...AirPhysicsConfig.resolve.environment }),
+    } }
+    const result = predictPlayerMovement({
+      pose: { feetPosition: position(0.5, 1, 0.5), yawRadians: 0, pitchRadians: 0 },
+      velocity: velocity(0, 0, 0), grounded: false, movement: { forward: 1, strafe: 0 },
+      jump: false, sneak: false, flight: { enabled: false }, flightAllowed: false,
+      jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null, config, deltaTime: DeltaTimeSecs(0.05),
+      accumulatedFallDistance: BlockLength(0), resolvedPositionPending: false, physicsEnabled: true, isKnownCell: () => true,
+    })
+    expect(result.kind).toBe('predicted')
+  })
+
+  it('fails closed for overrides, disabled physics, and missing terrain', () => {
+    const config: SimPhysicsConfig = { ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve, blockIdAt: () => 0 } }
+    const request = {
+      pose: { feetPosition: position(0.5, 1, 0.5), yawRadians: 0, pitchRadians: 0 },
+      velocity: velocity(0, 0, 0), grounded: false, movement: { forward: 1, strafe: 0 },
+      jump: false, sneak: false, flight: { enabled: false }, flightAllowed: false,
+      jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null, config, deltaTime: DeltaTimeSecs(0.05),
+      accumulatedFallDistance: BlockLength(0), resolvedPositionPending: false, physicsEnabled: true, isKnownCell: () => true,
+    }
+    expect(predictPlayerMovement({ ...request, resolvedPositionPending: true })).toStrictEqual({ kind: 'unavailable', reason: 'override' })
+    expect(predictPlayerMovement({ ...request, physicsEnabled: false })).toStrictEqual({ kind: 'unavailable', reason: 'physics-disabled' })
+    expect(predictPlayerMovement({ ...request, config: AirPhysicsConfig }).kind).toBe('predicted')
+    expect(predictPlayerMovement({ ...request, isKnownCell: () => false })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, isKnownCell: () => 'unknown' }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(predictPlayerMovement({ ...request, isKnownCell: () => false, movement: { forward: Number.NaN, strafe: 0 } }))
+      .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => y !== 3,
+    })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    let upperCellReads = 0
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => y !== 3 || ++upperCellReads === 1,
+    })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, physicsEnabled: undefined }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
+    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, resolvedPositionPending: undefined }]))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve, blockIdAt: () => null } } }))
+      .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    expect(predictPlayerMovement({ ...request, isKnownCell: () => { throw new Error('terrain read failed') } }))
+      .toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      blockIdAt: () => { throw new Error('terrain read failed') },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      environment: { blockAt: () => { throw new Error('terrain read failed') } },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: {
+      halfWidth: PLAYER_HALF_WIDTH, halfHeight: PLAYER_HALF_HEIGHT,
+      environment: { blockAt: () => Result.succeed(null) },
+      blockPropertiesAt: () => { throw new Error('terrain read failed') },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => { if (y === 3) throw new Error('terrain read failed'); return true },
+    })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    const lookupFailure = Result.getOrThrow(Result.flip(BlockAxis.result(Number.NaN)))
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve,
+      environment: { blockAt: () => Result.fail(lookupFailure) },
+    } } })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, pose: { ...request.pose, feetPosition: position(0.5, 0.2, 0.5) },
+      velocity: velocity(0, -5, 0), config: { ...FloorPhysicsConfig, resolve: { ...FloorPhysicsConfig.resolve,
+        blockIdAt: () => 0, bouncinessAt: () => { throw new Error('terrain read failed') },
+      } },
+    })).toStrictEqual({ kind: 'unavailable', reason: 'terrain-read-failed' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, walkSpeed: Number.NaN } }))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
+    expect(predictPlayerMovement({ ...request, config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(5000) } } }))
+      .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
+    const environmentIds = { ...config, resolve: { ...AirPhysicsConfig.resolve,
+      environment: { ...AirPhysicsConfig.resolve.environment, blockIdAt: () => 0 } } }
+    expect(predictPlayerMovement({ ...request, config: environmentIds }).kind).toBe('predicted')
+    const sparseEnvironment = new Proxy(config.resolve.environment, {
+      ownKeys: (target) => [...Reflect.ownKeys(target), 'missing'],
+    })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, environment: sparseEnvironment } },
+    }).kind).toBe('predicted')
+    expect(predictPlayerMovement({ ...request, flight: { enabled: true }, flightAllowed: true }).kind).toBe('predicted')
+  })
+
+  it.effect('matches an independently advanced stage across terrain and fluid transitions', () =>
+    Effect.gen(function* () {
+      const player = yield* PlayerService
+      const terrain = (solid: (x: number, y: number, z: number) => boolean,
+        blockIdAt: (x: number, y: number, z: number) => number): SimPhysicsConfig => {
+        const config = makePhysicsConfig(solid)
+        return { ...config, resolve: { ...config.resolve, blockIdAt } }
+      }
+      const floor = (_x: number, y: number) => y === -1
+      const ladder = terrain(floor, (x, y, z) => x === 0 && z === 0 && y >= 0 && y < 10 ? 18 : y === -1 ? 1 : 0)
+      const diagonal = terrain((x, y, z) => y === -1 || (x === 1 && z === 1 && y >= 0), (_x, y) => y === -1 ? 1 : 0)
+      const water = terrain(floor, (_x, y) => y === 0 ? 6 : y === -1 ? 1 : 0)
+      const stepBase = terrain(floor, (_x, y) => y === -1 ? 1 : 0)
+      const frozenFloor: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
+        environment: Object.freeze({ ...stepBase.resolve.environment }),
+      } }
+      const receiverSensitive: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
+        blockShapeAt: function (this: unknown, x, y) {
+          return this === undefined && (y === -1 || (x === 1 && y === 0)) ? FULL_BLOCK_SHAPE : null
+        },
+      } }
+      const step: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
+        stepHeight: BlockLength(0.6),
+        blockShapeAt: (x, y) => x === 1 && y === 0 ? SLAB_SHAPE : y === -1 ? FULL_BLOCK_SHAPE : null,
+      } }
+      const cases = [
+        { config: stepBase, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: { ...stepBase, resolve: { ...stepBase.resolve, stepHeight: BlockLength(0.6) } }, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: frozenFloor, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: receiverSensitive, start: position(0.65, 0, 0.5), motion: velocity(2, 0, 0), grounded: true, input: { forward: 0, strafe: 1 } },
+        { config: ladder, start: position(0.5, 3, 0.5), motion: velocity(0, 0, 0), grounded: false, input: { forward: 1, strafe: 0 } },
+        { config: step, start: position(0.85, 0, 0), motion: velocity(0, 0, 0), grounded: true, input: { forward: 0, strafe: 1 } },
+        { config: diagonal, start: position(0.65, 0, 0.65), motion: velocity(2, 0, 2), grounded: true, input: { forward: 1, strafe: 1 } },
+        { config: water, start: position(0.5, 1.2, 0.5), motion: velocity(0, -5, 0), grounded: false, input: { forward: 1, strafe: 0 } },
+        { config: water, start: position(0.5, 0.9, 0.5), motion: velocity(0, 5, 0), grounded: false, input: { forward: 1, strafe: 0 } },
+      ]
+      for (const scenario of cases) {
+        const { state, stages } = yield* makeControllableSimStagesWithPhysics(scenario.config)
+        yield* player.moveTo(scenario.start)
+        yield* Ref.set(state.velocity, scenario.motion)
+        yield* Ref.set(state.isGrounded, scenario.grounded)
+        yield* Ref.set(state.movementIntent, scenario.input)
+        const result = predictPlayerMovement({
+          pose: yield* player.pose, velocity: scenario.motion, grounded: scenario.grounded,
+          movement: scenario.input, jump: false, sneak: false, flight: { enabled: false },
+          flightAllowed: false, jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null,
+          config: scenario.config, deltaTime: DeltaTimeSecs(0.05), resolvedPositionPending: false,
+          accumulatedFallDistance: BlockLength(0), physicsEnabled: true, isKnownCell: () => true,
+        })
+        expect(result.kind).toBe('predicted')
+        if (result.kind !== 'predicted') continue
+        expect((yield* player.pose).feetPosition).toStrictEqual(scenario.start)
+        expect(yield* Ref.get(state.velocity)).toStrictEqual(scenario.motion)
+        expect(yield* Ref.get(state.isGrounded)).toBe(scenario.grounded)
+        yield* stages[0]?.run(DeltaTimeSecs(0.05)) ?? Effect.void
+        expect((yield* player.pose).feetPosition).toStrictEqual(result.position)
+        expect(yield* Ref.get(state.isGrounded)).toBe(result.grounded)
+        expect(result.bodyRange.minX).toBeLessThanOrEqual(result.position.x - PLAYER_HALF_WIDTH)
+        expect(result.bodyRange.maxX).toBeGreaterThanOrEqual(result.position.x + PLAYER_HALF_WIDTH)
+        expect(result.bodyRange.minY).toBeLessThanOrEqual(result.position.y)
+        if ('flat' in scenario) expect(result.bodyRange.minY).toBeGreaterThanOrEqual(0)
+        expect(result.bodyRange.maxY + 1e-9).toBeGreaterThanOrEqual(result.position.y + 2 * PLAYER_HALF_HEIGHT)
+        expect(result.bodyRange.minZ).toBeLessThanOrEqual(result.position.z - PLAYER_HALF_WIDTH)
+        expect(result.bodyRange.maxZ).toBeGreaterThanOrEqual(result.position.z + PLAYER_HALF_WIDTH)
+      }
+    }).pipe(Effect.provide(SimulationLayer), Effect.provide(FrozenClockLayer)),
+  )
+
+  it.effect('predicts a flight toggle from the jump trigger without changing it', () =>
+    Effect.gen(function* () {
+      const player = yield* PlayerService
+      const config: SimPhysicsConfig = { ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve, blockIdAt: () => 0 } }
+      const { state, stages } = yield* makeControllableSimStagesWithPhysics(config)
+      const trigger = { ticksLeft: NonNegativeTickCount(2), wasJumping: false }
+      yield* Ref.set(state.flightAllowed, true)
+      yield* Ref.set(state.jumpTrigger, trigger)
+      yield* Ref.set(state.jumpIntent, true)
+      const result = predictPlayerMovement({
+        pose: yield* player.pose, velocity: yield* Ref.get(state.velocity), grounded: false,
+        movement: { forward: 0, strafe: 0 }, jump: true, sneak: false,
+        flight: { enabled: false }, flightAllowed: true, jumpTrigger: trigger, feetItem: null,
+        config, deltaTime: DeltaTimeSecs(0.05), resolvedPositionPending: false,
+        accumulatedFallDistance: BlockLength(0), physicsEnabled: true, isKnownCell: () => true,
+      })
+      expect(result.kind).toBe('predicted')
+      expect(yield* Ref.get(state.jumpTrigger)).toStrictEqual(trigger)
+      yield* stages[0]?.run(DeltaTimeSecs(0.05)) ?? Effect.void
+      if (result.kind === 'predicted') {
+        expect((yield* player.pose).feetPosition).toStrictEqual(result.position)
+        expect(yield* Ref.get(state.isGrounded)).toBe(result.grounded)
+      }
+    }).pipe(Effect.provide(SimulationLayer), Effect.provide(FrozenClockLayer)),
+  )
+})
 
 const allAfterEdges = (stages: ReadonlyArray<StageRegistration>): ReadonlyArray<string> =>
   stages.flatMap((stage) => [...(stage.after ?? [])])

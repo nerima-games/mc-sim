@@ -844,6 +844,7 @@ const expectedExports = [
   'planPrimedTnt',
   'planVanillaAnvil',
   'playerStorageOwnerRegistration',
+  'predictPlayerMovement',
   'primeTnt',
   'raycastArrowBlock',
   'rebindKey',
