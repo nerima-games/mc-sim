@@ -133,6 +133,20 @@ const AirPhysicsConfig = makePhysicsConfig(() => false)
 const FloorPhysicsConfig = makePhysicsConfig((_bx, by) => by === -1)
 
 describe('player movement prediction', () => {
+  it('accepts a frozen terrain snapshot', () => {
+    const config: SimPhysicsConfig = { ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve,
+      environment: Object.freeze({ ...AirPhysicsConfig.resolve.environment }),
+    } }
+    const result = predictPlayerMovement({
+      pose: { feetPosition: position(0.5, 1, 0.5), yawRadians: 0, pitchRadians: 0 },
+      velocity: velocity(0, 0, 0), grounded: false, movement: { forward: 1, strafe: 0 },
+      jump: false, sneak: false, flight: { enabled: false }, flightAllowed: false,
+      jumpTrigger: INITIAL_JUMP_TRIGGER, feetItem: null, config, deltaTime: DeltaTimeSecs(0.05),
+      accumulatedFallDistance: BlockLength(0), resolvedPositionPending: false, physicsEnabled: true, isKnownCell: () => true,
+    })
+    expect(result.kind).toBe('predicted')
+  })
+
   it('fails closed for overrides, disabled physics, and missing terrain', () => {
     const config: SimPhysicsConfig = { ...AirPhysicsConfig, resolve: { ...AirPhysicsConfig.resolve, blockIdAt: () => 0 } }
     const request = {
@@ -207,11 +221,17 @@ describe('player movement prediction', () => {
       const diagonal = terrain((x, y, z) => y === -1 || (x === 1 && z === 1 && y >= 0), (_x, y) => y === -1 ? 1 : 0)
       const water = terrain(floor, (_x, y) => y === 0 ? 6 : y === -1 ? 1 : 0)
       const stepBase = terrain(floor, (_x, y) => y === -1 ? 1 : 0)
+      const frozenFloor: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
+        environment: Object.freeze({ ...stepBase.resolve.environment }),
+      } }
       const step: SimPhysicsConfig = { ...stepBase, resolve: { ...stepBase.resolve,
         stepHeight: BlockLength(0.6),
         blockShapeAt: (x, y) => x === 1 && y === 0 ? SLAB_SHAPE : y === -1 ? FULL_BLOCK_SHAPE : null,
       } }
       const cases = [
+        { config: stepBase, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: { ...stepBase, resolve: { ...stepBase.resolve, stepHeight: BlockLength(0.6) } }, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
+        { config: frozenFloor, start: position(0.5, 0, 0.5), motion: velocity(0, 0, 0), grounded: true, input: { forward: 1, strafe: 0 }, flat: true },
         { config: ladder, start: position(0.5, 3, 0.5), motion: velocity(0, 0, 0), grounded: false, input: { forward: 1, strafe: 0 } },
         { config: step, start: position(0.85, 0, 0), motion: velocity(0, 0, 0), grounded: true, input: { forward: 0, strafe: 1 } },
         { config: diagonal, start: position(0.65, 0, 0.65), motion: velocity(2, 0, 2), grounded: true, input: { forward: 1, strafe: 1 } },
@@ -242,6 +262,7 @@ describe('player movement prediction', () => {
         expect(result.bodyRange.minX).toBeLessThanOrEqual(result.position.x - PLAYER_HALF_WIDTH)
         expect(result.bodyRange.maxX).toBeGreaterThanOrEqual(result.position.x + PLAYER_HALF_WIDTH)
         expect(result.bodyRange.minY).toBeLessThanOrEqual(result.position.y)
+        if ('flat' in scenario) expect(result.bodyRange.minY).toBeGreaterThanOrEqual(0)
         expect(result.bodyRange.maxY + 1e-9).toBeGreaterThanOrEqual(result.position.y + 2 * PLAYER_HALF_HEIGHT)
         expect(result.bodyRange.minZ).toBeLessThanOrEqual(result.position.z - PLAYER_HALF_WIDTH)
         expect(result.bodyRange.maxZ).toBeGreaterThanOrEqual(result.position.z + PLAYER_HALF_WIDTH)
