@@ -521,6 +521,27 @@ export type PlayerMovementPredictionRequest = Omit<PlayerMovementStep, 'flight'>
 
 type MovementRange = Readonly<{ minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }>
 
+const hasFlatSupportPath = (
+  request: Pick<PlayerMovementPredictionRequest, 'grounded' | 'sneak' | 'deltaTime'>,
+  flight: CreativeFlightState,
+  priorBody: Body,
+  body: Body,
+  integrated: Body,
+  resolvedBody: StepResolution,
+  resolveOptions: ResolveOptions,
+): boolean => {
+  const candidate = !flight.enabled && !request.sneak && request.grounded && resolvedBody.isGrounded
+    && integrated.y <= priorBody.y && resolvedBody.body.y === priorBody.y
+    && Math.abs(integrated.x - priorBody.x) < 2 * PLAYER_HALF_WIDTH
+    && Math.abs(integrated.z - priorBody.z) < 2 * PLAYER_HALF_WIDTH
+    && Math.abs(integrated.y - priorBody.y) < 2 * PLAYER_HALF_HEIGHT
+  if (!candidate) return false
+  const withoutStep = stepBody(body, request.deltaTime, { ...resolveOptions, stepHeight: BlockLength(0) })
+  return Result.isSuccess(withoutStep) && !withoutStep.success.horizontalCollision
+    && withoutStep.success.body.x === resolvedBody.body.x && withoutStep.success.body.y === resolvedBody.body.y
+    && withoutStep.success.body.z === resolvedBody.body.z
+}
+
 /** Ranges enclose the player's centre and body in world coordinates throughout the step. */
 export type PlayerMovementPrediction =
   | Readonly<{ readonly kind: 'unavailable'; readonly reason: 'override' | 'physics-disabled' | 'unknown-terrain' | 'terrain-read-failed' | 'invalid-input' }>
@@ -630,17 +651,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
     if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
     const feetY = Result.getOrThrow(footOfCentre(resolvedBody.body.y, PLAYER_HALF_HEIGHT))
     const positionY = Result.getOrThrow(PositionAxis.result(feetY))
-    const flatCandidate = !flight.enabled && !request.sneak && request.grounded && resolvedBody.isGrounded
-      && integrated.y <= priorBody.y && resolvedBody.body.y === priorBody.y
-      && Math.abs(integrated.x - priorBody.x) < 2 * PLAYER_HALF_WIDTH
-      && Math.abs(integrated.z - priorBody.z) < 2 * PLAYER_HALF_WIDTH
-      && Math.abs(integrated.y - priorBody.y) < 2 * PLAYER_HALF_HEIGHT
-    const withoutStep = flatCandidate ? stepBody(body, request.deltaTime, { ...resolveOptions, stepHeight: BlockLength(0) }) : undefined
-    if (terrainReadFailed) return { kind: 'unavailable', reason: 'terrain-read-failed' }
-    if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
-    const flatSupport = withoutStep !== undefined && Result.isSuccess(withoutStep) && !withoutStep.success.horizontalCollision
-      && withoutStep.success.body.x === resolvedBody.body.x && withoutStep.success.body.y === resolvedBody.body.y
-      && withoutStep.success.body.z === resolvedBody.body.z
+    const flatSupport = hasFlatSupportPath(request, flight, priorBody, body, integrated, resolvedBody, resolveOptions)
     const maxStep = !flatSupport && (integrated.vy <= 0 || resolvedBody.body.vy <= 0)
       && (integrated.x !== priorBody.x || integrated.z !== priorBody.z)
       ? Number(resolve.stepHeight ?? 0)
@@ -655,6 +666,7 @@ export const predictPlayerMovement = (request: PlayerMovementPredictionRequest):
     }
     const terrain = checkTerrainRange(centreRange, resolve, isKnown)
     if (terrainReadFailed) return { kind: 'unavailable', reason: 'terrain-read-failed' }
+    if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
     if (terrain !== 'known') return { kind: 'unavailable', reason: terrain }
     return {
       kind: 'predicted',
