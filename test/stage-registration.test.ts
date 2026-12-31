@@ -146,7 +146,7 @@ describe('player movement prediction', () => {
     expect(predictPlayerMovement({ ...request, physicsEnabled: false })).toStrictEqual({ kind: 'unavailable', reason: 'physics-disabled' })
     expect(predictPlayerMovement({ ...request, config: AirPhysicsConfig }).kind).toBe('predicted')
     expect(predictPlayerMovement({ ...request, isKnownCell: () => false })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
-    expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, isKnownCell: () => false, accumulatedFallDistance: -1 }]))
+    expect(predictPlayerMovement({ ...request, isKnownCell: () => false, movement: { forward: Number.NaN, strafe: 0 } }))
       .toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
     expect(predictPlayerMovement({ ...request,
       config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
