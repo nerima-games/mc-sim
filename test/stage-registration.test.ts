@@ -168,6 +168,11 @@ describe('player movement prediction', () => {
       config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
       isKnownCell: (_x, y) => y !== 3,
     })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
+    let upperCellReads = 0
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, stepHeight: BlockLength(0.6) } },
+      isKnownCell: (_x, y) => y !== 3 || ++upperCellReads === 1,
+    })).toStrictEqual({ kind: 'unavailable', reason: 'unknown-terrain' })
     expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, physicsEnabled: undefined }]))
       .toStrictEqual({ kind: 'unavailable', reason: 'invalid-input' })
     expect(Reflect.apply(predictPlayerMovement, undefined, [{ ...request, resolvedPositionPending: undefined }]))
@@ -207,6 +212,12 @@ describe('player movement prediction', () => {
     const environmentIds = { ...config, resolve: { ...AirPhysicsConfig.resolve,
       environment: { ...AirPhysicsConfig.resolve.environment, blockIdAt: () => 0 } } }
     expect(predictPlayerMovement({ ...request, config: environmentIds }).kind).toBe('predicted')
+    const sparseEnvironment = new Proxy(config.resolve.environment, {
+      ownKeys: (target) => [...Reflect.ownKeys(target), 'missing'],
+    })
+    expect(predictPlayerMovement({ ...request,
+      config: { ...config, resolve: { ...config.resolve, environment: sparseEnvironment } },
+    }).kind).toBe('predicted')
     expect(predictPlayerMovement({ ...request, flight: { enabled: true }, flightAllowed: true }).kind).toBe('predicted')
   })
 
