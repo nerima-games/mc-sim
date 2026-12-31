@@ -91,23 +91,13 @@ import { Effect, Layer, Option, Ref, Result, Schema } from 'effect'
 import {
   BlockLength,
   BlocksPerSecond,
-  FootY,
   PLAYER_HALF_HEIGHT,
-  PLAYER_HALF_WIDTH,
   advanceFallTracking,
-  applyCreativeFlightInput,
-  applyMovementInput,
-  centreOfFoot,
   createCreativeFlightState,
   footOfCentre,
-  integrateBody,
-  resolveBody,
-  stepBody,
   toggleCreativeFlight,
-  type Body,
   type CreativeFlightState,
   type FallTrackingState,
-  type MovementInput,
   type ResolveOptions,
   type VelocityVector,
 } from '@nerima-games/mc-physics'
@@ -129,14 +119,12 @@ import {
 import { waterMovementEfficiency } from '../domain/depth-strider.js'
 import type { EquipmentItem } from '../domain/equipment.js'
 import {
-  FLIGHT_CONTEXT,
-  FLIGHT_VERTICAL_SPEED,
   INITIAL_JUMP_TRIGGER,
-  NO_GRAVITY,
+  FLIGHT_CONTEXT,
   advanceJumpTrigger,
-  inputMovementConfig,
+  preparePlayerMovementStep,
+  finishPlayerMovementStep,
   isOnClimbable,
-  movementConfigFor,
   movementContextAt,
   settleBody,
   type JumpTrigger,
@@ -464,98 +452,17 @@ export const simStages = (
           jumpStep.togglePressed,
         )
         yield* Ref.set(state.flight, flight)
-        // While flying the sneak key means "descend" (Java: no crouching while `abilities.flying`),
-        // and the jump key means "ascend", so neither takes its walking meaning.
+        const prepared = yield* Effect.orDie(Effect.fromResult(
+          preparePlayerMovementStep({
+            pose, velocity, grounded: wasGrounded, movement: movementIntent, jump: jumpIntent,
+            sneak: sneakIntent, flight, config, deltaTime: dt,
+          }),
+        ))
+        const { body, integrated, resolvedBody, contextBefore, resolveOptions,
+          input: movementInput, movementConfig, efficiency } = yield* Effect.orDie(Effect.fromResult(
+          finishPlayerMovementStep(prepared, yield* Ref.get(state.feetItem)),
+        ))
         const flying = flight.enabled
-        const sneaking = sneakIntent && !flying
-        // `sneaking` is driven by the sneak intent alone, so a host cannot leave a
-        // stale edge clamp in `config.resolve`.
-        const resolveOptions: ResolveOptions = {
-          ...config.resolve,
-          halfWidth: PLAYER_HALF_WIDTH,
-          halfHeight: PLAYER_HALF_HEIGHT,
-          sneaking,
-        }
-        const movementConfig = yield* Effect.orDie(
-          Effect.fromResult(
-            Result.flatMap(
-              Result.all([BlocksPerSecond.result(config.walkSpeed), BlocksPerSecond.result(config.jumpSpeed)]),
-              ([walkSpeed, jumpSpeed]) => movementConfigFor(walkSpeed, jumpSpeed),
-            ),
-          ),
-        )
-        // Sprint has no input yet, so it is always false.
-        const movementInput: MovementInput = {
-          forward: movementIntent.forward,
-          strafe: movementIntent.strafe,
-          yawRadians: pose.yawRadians,
-          sprint: false,
-          sneak: sneaking,
-          jumpPressed: jumpIntent && !flying,
-        }
-        const footY = yield* Effect.orDie(Effect.fromResult(FootY.result(pose.feetPosition.y)))
-        const centreY = yield* Effect.orDie(
-          Effect.fromResult(centreOfFoot(footY, PLAYER_HALF_HEIGHT)),
-        )
-        const priorBody: Body = {
-          kind: 'dynamic',
-          x: pose.feetPosition.x,
-          y: centreY,
-          z: pose.feetPosition.z,
-          vx: velocity.x,
-          vy: velocity.y,
-          vz: velocity.z,
-        }
-        let supportedNow = false
-        if (movementInput.jumpPressed && !wasGrounded) {
-          // A body at rest on a surface it has not yet been marked grounded on
-          // (the first tick after a teleport) may still jump.
-          const supportResolution = yield* Effect.orDie(
-            Effect.fromResult(
-              resolveBody(
-                { ...priorBody, kind: 'kinematic', vx: BlocksPerSecond(0), vz: BlocksPerSecond(0) },
-                dt,
-                resolveOptions,
-              ),
-            ),
-          )
-          supportedNow = supportResolution.isGrounded
-        }
-        // A flying body reads nothing from the world: see `FLIGHT_CONTEXT`.
-        const contextBefore = flying
-          ? FLIGHT_CONTEXT
-          : yield* Effect.orDie(
-              Effect.fromResult(movementContextAt(resolveOptions, priorBody, wasGrounded || supportedNow)),
-            )
-        const efficiency = yield* Effect.orDie(
-          Effect.fromResult(waterMovementEfficiency(yield* Ref.get(state.feetItem))),
-        )
-        const inputConfig = yield* Effect.orDie(
-          Effect.fromResult(inputMovementConfig(movementConfig, contextBefore, flying, efficiency)),
-        )
-        const moved = yield* Effect.orDie(
-          Effect.fromResult(applyMovementInput(priorBody, movementInput, contextBefore, inputConfig)),
-        )
-        // Sets the vertical speed from the keys while flying and leaves the body alone otherwise.
-        const body = yield* Effect.orDie(
-          Effect.fromResult(
-            applyCreativeFlightInput(
-              moved,
-              flight,
-              { ascend: jumpIntent, descend: sneakIntent },
-              FLIGHT_VERTICAL_SPEED,
-            ),
-          ),
-        )
-        const integration = flying ? NO_GRAVITY : {}
-        // `stepBody` is the only mc-physics entry that applies the sneak edge clamp
-        // (`resolveBody` alone has no previous position to clamp against). Fall
-        // tracking still needs the integrated body, and `integrateBody` is the same
-        // pure step `stepBody` performs first.
-        const integrated = yield* Effect.orDie(Effect.fromResult(integrateBody(body, dt, integration)))
-        const resolvedBody = yield* Effect.orDie(
-          Effect.fromResult(stepBody(body, dt, resolveOptions, integration)),
-        )
         const priorAccumulatedFallDistance = yield* Ref.get(state.accumulatedFallDistance)
         const accumulatedFallDistance = yield* Effect.orDie(
           Effect.fromResult(BlockLength.result(priorAccumulatedFallDistance)),

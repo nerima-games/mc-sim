@@ -1,11 +1,24 @@
 import { Brand, Result } from 'effect'
 import {
   BlocksPerSecond,
+  BlockLength,
   BlocksPerSecondSquared,
+  FootY,
+  PLAYER_HALF_HEIGHT,
+  PLAYER_HALF_WIDTH,
   DEFAULT_MOVEMENT_CONFIG,
   PerSecond,
   applyFluidMotion,
+  advanceFallTracking,
   applyMovementFriction,
+  applyMovementInput,
+  applyCreativeFlightInput,
+  centreOfFoot,
+  footOfCentre,
+  integrateBody,
+  resolveBody,
+  stepBody,
+  toggleCreativeFlight,
   entityAABB,
   movementCoefficientsForBlockId,
   sampleBlockHazards,
@@ -19,6 +32,9 @@ import {
   type MovementInput,
   type ResolveError,
   type ResolveOptions,
+  type StepResolution,
+  type CreativeFlightState,
+  type VelocityVector,
 } from '@nerima-games/mc-physics'
 import {
   BlockAxis,
@@ -27,8 +43,13 @@ import {
   NonNegativeTickCount,
   PositionAxis,
   fluidKindOfBlockId,
+  position,
   type FluidKind,
 } from '@nerima-games/mc-kernel'
+import type { PlayerPose } from '../domain/camera-pose.js'
+import { waterMovementEfficiency } from '../domain/depth-strider.js'
+import type { EquipmentItem } from '../domain/equipment.js'
+import type { MovementIntent, SimPhysicsConfig } from './registration.js'
 
 /**
  * The steady-state walking speed `DEFAULT_MOVEMENT_CONFIG` produces on ordinary
@@ -377,4 +398,250 @@ export const settleBody = (request: SettleRequest): Result.Result<Body, Brand.Br
     inWater ? waterMotionCoefficients(efficiency, context.isGrounded) : lavaMotionCoefficients(),
     (coefficients) => applyFluidMotion(body, deltaTime, inWater ? FULL_WATER : FULL_LAVA, coefficients),
   )
+}
+
+export type PlayerMovementStep = Readonly<{
+  readonly pose: PlayerPose
+  readonly velocity: VelocityVector
+  readonly grounded: boolean
+  readonly movement: MovementIntent
+  readonly jump: boolean
+  readonly sneak: boolean
+  readonly flight: CreativeFlightState
+  readonly feetItem: EquipmentItem | null
+  readonly config: SimPhysicsConfig
+  readonly deltaTime: DeltaTimeSecs
+}>
+
+type PreparedPlayerMovementStep = Readonly<{
+  priorBody: Body
+  contextBefore: StageMovementContext
+  input: MovementInput
+  movementConfig: MovementConfig
+  resolveOptions: ResolveOptions
+  flight: CreativeFlightState
+  jump: boolean
+  sneak: boolean
+  deltaTime: DeltaTimeSecs
+}>
+
+type CompletedPlayerMovementStep = Readonly<{
+  priorBody: Body
+  body: Body
+  integrated: Body
+  resolvedBody: StepResolution
+  contextBefore: StageMovementContext
+  input: MovementInput
+  movementConfig: MovementConfig
+  efficiency: MovementFactor
+  resolveOptions: ResolveOptions
+}>
+
+export const preparePlayerMovementStep = (
+  request: Omit<PlayerMovementStep, 'feetItem'>,
+): Result.Result<PreparedPlayerMovementStep, unknown> => Result.gen(function* () {
+  const { pose, velocity, grounded, movement, jump, sneak, flight, config, deltaTime } = request
+  const flying = flight.enabled
+  const sneaking = sneak && !flying
+  const resolveOptions: ResolveOptions = {
+    ...config.resolve,
+    halfWidth: PLAYER_HALF_WIDTH,
+    halfHeight: PLAYER_HALF_HEIGHT,
+    sneaking,
+  }
+  const movementConfig = yield* Result.flatMap(
+    Result.all([BlocksPerSecond.result(config.walkSpeed), BlocksPerSecond.result(config.jumpSpeed)]),
+    ([walkSpeed, jumpSpeed]) => movementConfigFor(walkSpeed, jumpSpeed),
+  )
+  const input: MovementInput = {
+    forward: movement.forward,
+    strafe: movement.strafe,
+    yawRadians: pose.yawRadians,
+    sprint: false,
+    sneak: sneaking,
+    jumpPressed: jump && !flying,
+  }
+  const footY = yield* FootY.result(pose.feetPosition.y)
+  const centreY = yield* centreOfFoot(footY, PLAYER_HALF_HEIGHT)
+  const priorBody: Body = {
+    kind: 'dynamic', x: pose.feetPosition.x, y: centreY, z: pose.feetPosition.z,
+    vx: velocity.x, vy: velocity.y, vz: velocity.z,
+  }
+  let supportedNow = false
+  if (input.jumpPressed && !grounded) {
+    const support = yield* resolveBody(
+      { ...priorBody, kind: 'kinematic', vx: BlocksPerSecond(0), vz: BlocksPerSecond(0) },
+      deltaTime,
+      resolveOptions,
+    )
+    supportedNow = support.isGrounded
+  }
+  const contextBefore = flying
+    ? FLIGHT_CONTEXT
+    : yield* movementContextAt(resolveOptions, priorBody, grounded || supportedNow)
+  return { priorBody, contextBefore, input, movementConfig, resolveOptions, flight, jump, sneak, deltaTime }
+})
+
+export const finishPlayerMovementStep = (
+  prepared: PreparedPlayerMovementStep,
+  feetItem: EquipmentItem | null,
+): Result.Result<CompletedPlayerMovementStep, unknown> => Result.gen(function* () {
+  const { priorBody, contextBefore, input, movementConfig, resolveOptions, flight, jump, sneak, deltaTime } = prepared
+  const flying = flight.enabled
+  const efficiency = yield* waterMovementEfficiency(feetItem)
+  const inputConfig = yield* inputMovementConfig(movementConfig, contextBefore, flying, efficiency)
+  const moved = yield* applyMovementInput(priorBody, input, contextBefore, inputConfig)
+  const body = yield* applyCreativeFlightInput(moved, flight, { ascend: jump, descend: sneak }, FLIGHT_VERTICAL_SPEED)
+  const integration = flying ? NO_GRAVITY : {}
+  const integrated = yield* integrateBody(body, deltaTime, integration)
+  const resolvedBody = yield* stepBody(body, deltaTime, resolveOptions, integration)
+  return { priorBody, body, integrated, resolvedBody, contextBefore,
+    input, movementConfig, efficiency, resolveOptions }
+})
+
+const calculatePlayerMovementStep = (request: PlayerMovementStep) => Result.flatMap(
+  preparePlayerMovementStep(request),
+  (prepared) => finishPlayerMovementStep(prepared, request.feetItem),
+)
+
+/** The terrain callbacks and known-cell answers must describe one fixed world snapshot for the whole call. */
+export type PlayerMovementPredictionRequest = Omit<PlayerMovementStep, 'flight'> & Readonly<{
+  readonly flight: CreativeFlightState
+  readonly flightAllowed: boolean
+  readonly jumpTrigger: JumpTrigger
+  readonly accumulatedFallDistance: number
+  readonly resolvedPositionPending: boolean
+  readonly physicsEnabled: boolean
+  readonly isKnownCell: (x: number, y: number, z: number) => boolean
+}>
+
+type MovementRange = Readonly<{ minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }>
+
+/** Ranges enclose the player's centre and body in world coordinates throughout the step. */
+export type PlayerMovementPrediction =
+  | Readonly<{ readonly kind: 'unavailable'; readonly reason: 'override' | 'physics-disabled' | 'unknown-terrain' | 'terrain-read-failed' | 'invalid-input' }>
+  | Readonly<{
+      readonly kind: 'predicted'
+      readonly position: ReturnType<typeof position>
+      readonly grounded: boolean
+      readonly centreRange: MovementRange
+      readonly bodyRange: MovementRange
+    }>
+
+const checkTerrainRange = (
+  range: MovementRange,
+  resolve: ResolveOptions,
+  isKnown: (x: number, y: number, z: number) => boolean,
+): 'known' | 'unknown-terrain' | 'invalid-input' => {
+  const x0 = Math.floor(range.minX - PLAYER_HALF_WIDTH)
+  const x1 = Math.floor(range.maxX + PLAYER_HALF_WIDTH)
+  const y0 = Math.floor(range.minY - PLAYER_HALF_HEIGHT)
+  const y1 = Math.floor(range.maxY + PLAYER_HALF_HEIGHT)
+  const z0 = Math.floor(range.minZ - PLAYER_HALF_WIDTH)
+  const z1 = Math.floor(range.maxZ + PLAYER_HALF_WIDTH)
+  if (![x0, x1, y0, y1, z0, z1].every(Number.isSafeInteger)
+    || (x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) return 'invalid-input'
+  const idAt = resolve.blockIdAt ?? resolve.environment.blockIdAt
+  for (let x = x0; x <= x1; x += 1) {
+    for (let y = y0; y <= y1; y += 1) {
+      for (let z = z0; z <= z1; z += 1) {
+        if (!isKnown(x, y, z) || (idAt !== undefined && idAt(BlockAxis(x), BlockAxis(y), BlockAxis(z)) === null)) {
+          return 'unknown-terrain'
+        }
+      }
+    }
+  }
+  return 'known'
+}
+
+/** Predicts one simulation step without writing the player or frame state. */
+export const predictPlayerMovement = (request: PlayerMovementPredictionRequest): PlayerMovementPrediction => {
+  let unknown = false
+  let terrainReadFailed = false
+  const isKnown = (x: number, y: number, z: number): boolean => {
+    try {
+      return request.isKnownCell(x, y, z)
+    } catch (error) {
+      terrainReadFailed = true
+      throw error
+    }
+  }
+  const check = (args: ReadonlyArray<unknown>) => {
+    const [x, y, z] = args
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number' || !isKnown(x, y, z)) {
+      unknown = true
+    }
+  }
+  const watch = <T extends object>(value: T): T => new Proxy(value, {
+    get(target, key, receiver) {
+      const member: unknown = Reflect.get(target, key, receiver)
+      if (typeof member !== 'function') return member
+      return (...args: ReadonlyArray<unknown>) => {
+        check(args)
+        let result: unknown
+        try {
+          result = Reflect.apply(member, target, args)
+        } catch (error) {
+          terrainReadFailed = true
+          throw error
+        }
+        if (key === 'blockIdAt' && result === null) unknown = true
+        return result
+      }
+    },
+  })
+  try {
+    if (typeof request.resolvedPositionPending !== 'boolean' || typeof request.physicsEnabled !== 'boolean') {
+      return { kind: 'unavailable', reason: 'invalid-input' }
+    }
+    if (request.resolvedPositionPending) return { kind: 'unavailable', reason: 'override' }
+    if (!request.physicsEnabled) return { kind: 'unavailable', reason: 'physics-disabled' }
+    const resolve = watch({ ...request.config.resolve, environment: watch(request.config.resolve.environment) })
+    const jump = advanceJumpTrigger(request.jumpTrigger, request.jump, request.flightAllowed)
+    const flight = toggleCreativeFlight(request.flight, request.flightAllowed, jump.togglePressed)
+    const calculation = Result.getOrThrow(calculatePlayerMovementStep({ ...request, flight, config: { ...request.config, resolve } }))
+    const { priorBody, body, integrated, resolvedBody, resolveOptions, input, movementConfig, efficiency } = calculation
+    const accumulatedFallDistance = Result.getOrThrow(BlockLength.result(request.accumulatedFallDistance))
+    Result.getOrThrow(advanceFallTracking({ accumulatedFallDistance, isGrounded: request.grounded }, body, integrated, resolvedBody))
+    const settlement = Result.gen(function* () {
+      const context = flight.enabled ? FLIGHT_CONTEXT : {
+        ...(yield* movementContextAt(resolveOptions, resolvedBody.body, resolvedBody.isGrounded)),
+        horizontalCollision: resolvedBody.horizontalCollision,
+      }
+      const onClimbable = yield* isOnClimbable(context)
+      return yield* settleBody({ body: resolvedBody.body, input, context, config: movementConfig,
+        onClimbable, efficiency, deltaTime: request.deltaTime })
+    })
+    Result.getOrThrow(settlement)
+    if (unknown) return { kind: 'unavailable', reason: 'unknown-terrain' }
+    const feetY = Result.getOrThrow(footOfCentre(resolvedBody.body.y, PLAYER_HALF_HEIGHT))
+    const positionY = Result.getOrThrow(PositionAxis.result(feetY))
+    const maxStep = (integrated.vy <= 0 || resolvedBody.body.vy <= 0)
+      && (integrated.x !== priorBody.x || integrated.z !== priorBody.z)
+      ? Number(resolve.stepHeight ?? 0)
+      : 0
+    const centreRange = {
+      minX: Math.min(priorBody.x, integrated.x, resolvedBody.body.x),
+      maxX: Math.max(priorBody.x, integrated.x, resolvedBody.body.x),
+      minY: Math.min(priorBody.y, integrated.y, resolvedBody.body.y - maxStep),
+      maxY: Math.max(priorBody.y, integrated.y, resolvedBody.body.y) + maxStep,
+      minZ: Math.min(priorBody.z, integrated.z, resolvedBody.body.z),
+      maxZ: Math.max(priorBody.z, integrated.z, resolvedBody.body.z),
+    }
+    const terrain = checkTerrainRange(centreRange, resolve, isKnown)
+    if (terrain !== 'known') return { kind: 'unavailable', reason: terrain }
+    return {
+      kind: 'predicted',
+      position: position(resolvedBody.body.x, positionY, resolvedBody.body.z),
+      grounded: resolvedBody.isGrounded,
+      centreRange,
+      bodyRange: {
+        minX: centreRange.minX - PLAYER_HALF_WIDTH, maxX: centreRange.maxX + PLAYER_HALF_WIDTH,
+        minY: centreRange.minY - PLAYER_HALF_HEIGHT, maxY: centreRange.maxY + PLAYER_HALF_HEIGHT,
+        minZ: centreRange.minZ - PLAYER_HALF_WIDTH, maxZ: centreRange.maxZ + PLAYER_HALF_WIDTH,
+      },
+    }
+  } catch {
+    return { kind: 'unavailable', reason: unknown ? 'unknown-terrain' : terrainReadFailed ? 'terrain-read-failed' : 'invalid-input' }
+  }
 }

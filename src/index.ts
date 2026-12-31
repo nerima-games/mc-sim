@@ -140,6 +140,8 @@ export * from './application/world-spawn-service.js'
 // registration is part of the published surface by definition: `simModule` is
 // what a host merges, and `SIM_STAGE_IDS` is what a consumer names.
 export * from './stages/registration.js'
+export { predictPlayerMovement } from './stages/player-movement.js'
+export type { PlayerMovementPrediction, PlayerMovementPredictionRequest } from './stages/player-movement.js'
 export * from './stages/stage-ids.js'
 export * from './stages/tick-registration.js'
 
